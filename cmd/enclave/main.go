@@ -1,6 +1,6 @@
 // Command enclave is the whole program inside the enclave. It waits for a request on its control port. Then, in one
-// piece: it draws a hidden TOT at one count, times the chip the request names with challenges made from that TOT, binds
-// the chip and its fastest round at the next count, and hands back one receipt.
+// piece: it draws a hidden TOT at one count, times the chip the request names with challenges made from that TOT, writes
+// the result down as a file, binds that file at the next count, and hands back the file and its BitGraph.
 //
 // Whoever sends the request chooses the target's name, how many rounds and how long to wait for each. They cannot
 // choose the key a target must prove: that is in the measured image.
@@ -15,7 +15,9 @@ import (
 	"log"
 	"time"
 
-	"pingtiming/internal/receipt"
+	"pingtiming/internal/bitgraph"
+	"pingtiming/internal/nsm"
+	"pingtiming/internal/result"
 	"pingtiming/internal/sock"
 )
 
@@ -25,10 +27,14 @@ func main() {
 	plain := flag.Bool("plain", false, "run outside an enclave, without attestation, for local tests")
 	flag.Parse()
 
-	cfg, err := receipt.LoadConfig(*config)
+	cfg, err := result.LoadConfig(*config)
 	check(err)
 	// The keys and the count live in this memory only and end with it.
-	line, err := receipt.NewLine(!*plain)
+	var hw bitgraph.Hardware = nsm.Module{}
+	if *plain {
+		hw = nil
+	}
+	line, err := bitgraph.NewLine(hw)
 	check(err)
 
 	addr, err := sock.Parse(*control)
@@ -46,20 +52,18 @@ func main() {
 	}
 }
 
-func serve(c *sock.Conn, l *receipt.Line, cfg receipt.Config) error {
+func serve(c *sock.Conn, l *bitgraph.Line, cfg result.Config) error {
 	c.SetWait(10 * time.Second)
 	line, err := bufio.NewReaderSize(reader{c}, 1024).ReadSlice('\n')
 	if err != nil {
 		return err
 	}
-	var req receipt.Request
-	var out any
+	var req result.Request
+	var out result.Answer
 	if err := json.Unmarshal(line, &req); err != nil {
-		out = map[string]string{"error": err.Error()}
-	} else if r, err := l.Test(cfg, req); err != nil {
-		out = map[string]string{"error": err.Error()}
-	} else {
-		out = r
+		out.Error = err.Error()
+	} else if out.File, out.Receipt, err = result.Test(l, cfg, req); err != nil {
+		out.Error = err.Error()
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

@@ -11,7 +11,7 @@ func TestRealAttestation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := Verify(doc)
+	d, err := Verify(doc, RootSHA256)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,12 +21,12 @@ func TestRealAttestation(t *testing.T) {
 	for _, i := range []int{len(doc) / 4, len(doc) / 2, len(doc) - 10} {
 		bad := append([]byte(nil), doc...)
 		bad[i] ^= 1
-		if _, err := Verify(bad); err == nil {
+		if _, err := Verify(bad, RootSHA256); err == nil {
 			t.Errorf("a changed byte at %d was accepted", i)
 		}
 	}
 	for n := range len(doc) {
-		if _, err := Verify(doc[:n]); err == nil {
+		if _, err := Verify(doc[:n], RootSHA256); err == nil {
 			t.Fatalf("cut to %d bytes, it was accepted", n)
 		}
 	}

@@ -16,19 +16,21 @@ import (
 	"strings"
 	"time"
 
+	"pingtiming/internal/bitgraph"
 	"pingtiming/internal/ping"
-	"pingtiming/internal/receipt"
 	"pingtiming/internal/relay"
+	"pingtiming/internal/result"
 	"pingtiming/internal/sock"
 )
 
 const usage = `host keygen    -out FILE                          make a responder's long-term key; prints the public half
 host responder -listen ADDR -key FILE [-spin]
 host relay     -listen ADDR -dial ADDR [-spin] [-delay 2ms] [-cheat challenge|answer|replay|early]
-host run       -control ADDR -target NAME        ask the enclave to test a chip; writes a receipt
+host run       -control ADDR -target NAME        ask the enclave to test a chip; writes a result and its receipt
 host baseline  -config FILE -target NAME         the same measurement from here, with no enclave
-host check     [-pcr0 HEX] RECEIPT.json          check one receipt and say what it shows
-host report    [-pcr0 HEX] RECEIPT.json ...
+host check     [-pcr0 HEX] RESULT.json           check one result with its receipt and say what they show
+host report    [-pcr0 HEX] RESULT.json ...
+A result's receipt sits beside it as RESULT.json.bitgraph.json. A report names each test by the folder it is in.
 Addresses are tcp:IP:PORT or vsock:CID:PORT.`
 
 func main() {
@@ -142,42 +144,40 @@ func relayCmd(args []string) error {
 
 type runFlags struct {
 	*flag.FlagSet
-	req    receipt.Request
-	n      *int
-	out    *string
-	note   *string
-	target *string
+	req result.Request
+	n   *int
+	out *string
 }
 
 func newRunFlags(name string) *runFlags {
 	f := &runFlags{FlagSet: flag.NewFlagSet(name, flag.ExitOnError)}
-	f.target = f.String("target", "", "")
+	f.StringVar(&f.req.Target, "target", "", "")
 	f.IntVar(&f.req.Rounds, "rounds", 5000, "")
 	f.IntVar(&f.req.TimeoutMS, "timeout", 100, "milliseconds per round")
 	f.BoolVar(&f.req.Spin, "spin", false, "")
 	f.n = f.Int("n", 1, "sessions")
-	f.out = f.String("out", "runs", "folder")
-	f.note = f.String("note", "", "which test this is")
+	f.out = f.String("out", "runs", "folder, named for the test")
 	return f
 }
 
-func (f *runFlags) sessions(one func(receipt.Request) (*receipt.Receipt, error)) error {
-	f.req.Target = *f.target
+// receiptPath is where a file's BitGraph is kept: beside it, under its whole name.
+func receiptPath(path string) string { return path + ".bitgraph.json" }
+
+func (f *runFlags) sessions(one func(result.Request) ([]byte, *bitgraph.Receipt, error)) error {
 	if err := os.MkdirAll(*f.out, 0o755); err != nil {
 		return err
 	}
 	for range *f.n {
-		r, err := one(f.req)
+		file, receipt, err := one(f.req)
 		if err != nil {
 			return err
 		}
-		r.Note = *f.note
-		b, err := json.Marshal(r)
+		b, err := json.MarshalIndent(receipt, "", "  ")
 		if err != nil {
 			return err
 		}
 		path := filepath.Join(*f.out, fmt.Sprintf("%s-%s-%d.json", f.Name(), f.req.Target, time.Now().UnixNano()))
-		if err := os.WriteFile(path, b, 0o644); err != nil {
+		if err := errors.Join(os.WriteFile(path, file, 0o644), os.WriteFile(receiptPath(path), b, 0o644)); err != nil {
 			return err
 		}
 		fmt.Println(path)
@@ -193,55 +193,53 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	return f.sessions(func(req receipt.Request) (*receipt.Receipt, error) {
-		c, err := sock.Dial(addr, false)
-		if err != nil {
-			return nil, err
+	return f.sessions(func(req result.Request) ([]byte, *bitgraph.Receipt, error) {
+		out, err := ask(addr, req)
+		if err == nil && out.Error != "" {
+			err = errors.New(out.Error)
 		}
-		defer c.Close()
-		b, _ := json.Marshal(req)
-		if err := c.Write(append(b, '\n')); err != nil {
-			return nil, err
-		}
-		limit := time.Minute + time.Duration(req.Rounds*req.TimeoutMS*2)*time.Millisecond
-		c.SetWait(time.Second)
-		var size [4]byte
-		if err := c.ReadFull(size[:], limit); err != nil {
-			return nil, err
-		}
-		n := binary.BigEndian.Uint32(size[:])
-		if n > 64<<20 {
-			return nil, errors.New("the enclave's answer is too long")
-		}
-		b = make([]byte, n)
-		if err := c.ReadFull(b, limit); err != nil {
-			return nil, err
-		}
-		var out struct {
-			receipt.Receipt
-			Error string `json:"error"`
-		}
-		if err := json.Unmarshal(b, &out); err != nil {
-			return nil, err
-		}
-		if out.Error != "" {
-			return nil, errors.New(out.Error)
-		}
-		return &out.Receipt, nil
+		return out.File, out.Receipt, err
 	})
+}
+
+func ask(addr sock.Addr, req result.Request) (out result.Answer, err error) {
+	c, err := sock.Dial(addr, false)
+	if err != nil {
+		return out, err
+	}
+	defer c.Close()
+	b, _ := json.Marshal(req)
+	if err := c.Write(append(b, '\n')); err != nil {
+		return out, err
+	}
+	limit := time.Minute + time.Duration(req.Rounds*req.TimeoutMS*2)*time.Millisecond
+	c.SetWait(time.Second)
+	var size [4]byte
+	if err := c.ReadFull(size[:], limit); err != nil {
+		return out, err
+	}
+	n := binary.BigEndian.Uint32(size[:])
+	if n > 64<<20 {
+		return out, errors.New("the enclave's answer is too long")
+	}
+	b = make([]byte, n)
+	if err := c.ReadFull(b, limit); err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(b, &out)
 }
 
 func baseline(args []string) error {
 	f := newRunFlags("baseline")
 	config := f.String("config", "direct.json", "")
 	f.Parse(args)
-	cfg, err := receipt.LoadConfig(*config)
+	cfg, err := result.LoadConfig(*config)
 	if err != nil {
 		return err
 	}
-	line, err := receipt.NewLine(false)
+	line, err := bitgraph.NewLine(nil)
 	if err != nil {
 		return err
 	}
-	return f.sessions(func(req receipt.Request) (*receipt.Receipt, error) { return line.Test(cfg, req) })
+	return f.sessions(func(req result.Request) ([]byte, *bitgraph.Receipt, error) { return result.Test(line, cfg, req) })
 }

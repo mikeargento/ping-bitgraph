@@ -3,16 +3,18 @@
 How tightly can a program inside an AWS Nitro enclave time a round trip to another machine? A signal cannot beat light,
 so the fastest round trip puts a ceiling on how far away the other machine is.
 
-One test makes one receipt, inside one enclave:
+One test makes one BitGraph, inside one enclave:
 
 1. **Count N.** A TOT is drawn: a random number with no input from the request. It is signed and kept hidden.
 2. **The stopwatch.** The chip the request names is challenged thousands of times, and every challenge is made from the
    TOT. The fastest round is kept.
-3. **Count N+1.** The chip and its time are bound, naming the TOT, and signed. The Nitro hardware attests it.
-4. **The receipt.** Only now is anything released: the TOT, the bind and every round.
+3. **Count N+1.** The chip, its time and every round are written down as one small file, and the file's SHA-256 is bound
+   to the TOT and signed. The Nitro hardware attests it.
+4. **The receipt.** Only now is anything released: the file and its BitGraph.
 
-This is an experiment with an enclave and a line of counts of its own. It shares no code, key or ledger with the BitGraph
-enclave.
+The receipt is a BitGraph receipt, `bitgraph-tot-v3`, field for field as the BitGraph enclave makes them. This enclave is
+another image with keys and a line of counts of its own, so its fingerprint (PCR0) is another. It shares no code, key or
+ledger with the BitGraph enclave.
 
 ## The parts
 
@@ -43,19 +45,32 @@ thrown away while the next round's clock keeps running, so it can only make that
 
 **At the end.** The responder signs a hash of every challenge it saw, and the enclave compares that hash with its own.
 
-## The receipt
+## The two files
 
-Two records, the TOT and the bind, each signed twice over the same bytes, with Ed25519 and ML-DSA-87. The TOT names the
-bind before it, so the receipts of one run make one line. Three attestations: one names the TOT's hash before the first
-round, one is made after the last, and one names the bind and the ML-DSA-87 key.
+| File | What it is |
+|---|---|
+| `NAME.json` | The result: the chip's key, the fastest round, the distance, every round, the chip's signature |
+| `NAME.json.bitgraph.json` | Its BitGraph |
 
-`host check` needs only the receipt. Besides the signatures and attestations it makes every challenge again from the
-released TOT and checks that those are the ones the chip signed for. So the answers cannot be older than the TOT, and the
-TOT was hidden until they were all in.
+**The BitGraph** is made as the BitGraph enclave makes one. The TOT is 32 bytes from the Nitro hardware alone. Both records
+are signed by Ed25519 and ML-DSA-87 over the same canonical JSON, and the attestation names the signed body's hash and the
+ML-DSA-87 key's. Each receipt names the hash of the one before it. If any step fails, nothing is released and the count does
+not move.
 
-A test that fails after its TOT is drawn is bound as well, with the reason and no distance. No count goes missing.
+**The result** carries two more attestations, one naming the TOT before the first round and one after the last.
 
-A TOT is open here for as long as the rounds take, a few seconds. The BitGraph enclave binds in the same step.
+Any checker of `bitgraph-tot-v3` receipts can check the pair once it is told to accept this image's fingerprint. It is not
+one of BitGraph's published images, so without that it says no. With the npm package `@mikeargento/bitgraph-verify`:
+`verifyAttested({ proof, bytes, pcr0: [FINGERPRINT] })`.
+
+`host check` does the same in Go and then reads the result. It makes every challenge again from the released TOT and checks
+that those are the ones the chip signed for. So the answers cannot be older than the TOT, and the TOT was hidden until they
+were all in.
+
+A test that fails after its TOT is drawn is bound as well, with the reason and no distance. Dropping it would leave a gap in
+the counts.
+
+A TOT is hidden here for as long as the rounds take, a few seconds. No other count is taken in that time.
 
 ## What the numbers mean
 
@@ -71,7 +86,9 @@ whole processor and leaves out the time it takes to wake up.
 
 ## Tests
 
-`go test ./...` takes about six seconds and `./local.sh` rehearses the programs on one computer.
+`go test ./...` takes about six seconds and `./local.sh` rehearses the programs on one computer. The tests stand in for the
+Nitro hardware with a root certificate of their own (`internal/nsm/nsmtest`), which nothing else accepts. Set
+`BITGRAPH_VERIFY` to the folder of the npm package `@mikeargento/bitgraph-verify` to run the published checker as well.
 
 | Case | What must happen |
 |---|---|
@@ -82,8 +99,11 @@ whole processor and leaves out the time it takes to wake up.
 | The relay holds answers back 0, 1, 3 and 10 ms | The fastest round grows each time and is never below the delay |
 | Every answer too late | All timeouts, none counted later |
 | The relay's view | No session key, no TOT, no challenge twice |
-| A receipt changed in any field, or mixed from two | Refused |
-| A receipt signed with the right keys that does not agree with itself | Refused |
+| A receipt or a result changed anywhere, or mixed from two | Refused |
+| A result with a sound BitGraph that does not agree with itself or its TOT | Refused |
+| A receipt from other hardware, another image or no enclave | Refused |
+| BitGraph's published checker, given the fingerprint, then not | Accepted, then refused |
+| A step fails | Nothing released, no count taken |
 | A bad request | Turned away before a count is taken |
 | 5,000 rounds | No allocations |
 | A real attestation, then the same one damaged | Accepted, then refused |
@@ -98,16 +118,12 @@ removes everything.
 
 ## The image that has run
 
-On 2026-12-23 commit 9758ebf ran in AWS Oregon and made 25 receipts, counts 1 to 50. `image/config.json` is the target
-list that was in the image, and its fingerprint is
+On 2026-12-23 commit 9758ebf ran in AWS Oregon and made 25 receipts, counts 1 to 50, with the fingerprint
 
 `PCR0 c4b6357bf44505aa9b164ab9abf44cf1071d1feef0c5c54d0a0b47ca18075f6a91a7805457cdc1646232fff73844ee85`
 
-Go stamps the commit into a program, so rebuild from a clean checkout of 9758ebf with Go 1.27.5. The enclave program's
-SHA-256 is `e2debaca969bf286f080333475e880975eb3e96c763b77cf8b9c50b81102b507`.
-
-One of its receipts is `internal/receipt/testdata/receipt.json`: counts 27 and 28, 5,000 rounds, fastest 272.4 µs, so the
-stand-in for the chip was at most 40.9 km from the enclave. `go test ./internal/receipt` checks it up to the AWS root.
+Those receipts have an earlier layout, `bitgraph-ping/1`. Commit eed8a59 checks them, holds one of them and says how to
+rebuild the image. The layout described here has not run on AWS yet.
 
 ## License
 

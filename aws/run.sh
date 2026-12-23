@@ -60,26 +60,26 @@ mode() {
 for spin in "" "-spin"; do
   echo "== four paths, ${spin:-waiting}"
   mode "$spin" "$spin"
-  for t in parent $FAR; do parent "./host run -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
-  for t in $FAR; do parent "./host baseline -config direct.json -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
+  for t in parent $FAR; do parent "./host run -out runs/paths -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
+  for t in $FAR; do parent "./host baseline -out runs/paths -config direct.json -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
 done
 for d in 1ms 5ms; do
   echo "== the relay holds answers back $d"
   mode "-spin -delay $d" -spin
-  parent "./host run -target same-zone -rounds 500 -spin -note 'relay adds $d'"
+  parent "./host run -target same-zone -rounds 500 -spin -out 'runs/relay adds $d'"
 done
 for c in challenge answer replay early; do
   echo "== the relay cheats: $c"
   mode "-cheat $c" ""
-  parent "./host run -target same-zone -rounds 500 -note 'relay cheats: $c'"
+  parent "./host run -target same-zone -rounds 500 -out 'runs/relay cheats, $c'"
 done
 echo "== a responder with the wrong key"
 mode "" ""
 far "$SAME" "pkill -x host; sleep 0.3; rm -f wrong.key; ./host keygen -out wrong.key > /dev/null; $(bg responder -listen tcp:0.0.0.0:7001 -key wrong.key)"
-parent "./host run -target same-zone -rounds 500 -note 'wrong key'"
+parent "./host run -target same-zone -rounds 500 -out 'runs/wrong key'"
 
 echo "== results"
 scp -q -r "${OPTS[@]}" "ec2-user@$PARENT:runs" "$OUT/results"
-go run ./cmd/host report -pcr0 "$PCR0" "$OUT"/results/*.json | tee "$OUT/report.md"
-echo "== one receipt"
-go run ./cmd/host check -pcr0 "$PCR0" "$(ls "$OUT"/results/run-same-zone-*.json | head -1)"
+go run ./cmd/host report -pcr0 "$PCR0" "$OUT"/results/*/*.json | tee "$OUT/report.md"
+echo "== one BitGraph"
+go run ./cmd/host check -pcr0 "$PCR0" "$(ls "$OUT"/results/paths/run-same-zone-*[0-9].json | head -1)"

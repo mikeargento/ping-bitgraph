@@ -33,8 +33,11 @@ func reply(req []byte, name string) (map[any]any, error) {
 	return inner, nil
 }
 
+// Module is the enclave's own security module.
+type Module struct{}
+
 // Random returns 32 bytes from the Nitro hardware.
-func Random() ([]byte, error) {
+func (Module) Random() ([]byte, error) {
 	m, err := reply(text("GetRandom"), "GetRandom")
 	if err != nil {
 		return nil, err
@@ -46,12 +49,11 @@ func Random() ([]byte, error) {
 	return b[:32], nil
 }
 
-// Attest returns an attestation document carrying userData and publicKey.
-func Attest(userData, publicKey []byte) ([]byte, error) {
+// Attest returns an attestation document carrying userData.
+func (Module) Attest(userData []byte) ([]byte, error) {
 	req := append(mapping(1), text("Attestation")...)
-	req = append(req, mapping(2)...)
+	req = append(req, mapping(1)...)
 	req = append(append(req, text("user_data")...), blob(userData)...)
-	req = append(append(req, text("public_key")...), blob(publicKey)...)
 	m, err := reply(req, "Attestation")
 	if err != nil {
 		return nil, err
@@ -63,16 +65,29 @@ func Attest(userData, publicKey []byte) ([]byte, error) {
 	return doc, nil
 }
 
-// Document is the part of an attestation this experiment uses.
-type Document struct {
-	Time      time.Time
-	PCR0      string
-	UserData  []byte
-	PublicKey []byte
+// PCR0 is this enclave's own fingerprint, read from an attestation of its own.
+func (m Module) PCR0() (string, error) {
+	doc, err := m.Attest([]byte("pcr0"))
+	if err != nil {
+		return "", err
+	}
+	d, err := Verify(doc, RootSHA256)
+	if err != nil {
+		return "", err
+	}
+	return d.PCR0, nil
 }
 
-// Verify checks an attestation's signature and its certificates up to the AWS root, at the time it names.
-func Verify(doc []byte) (*Document, error) {
+// Document is the part of an attestation this experiment uses.
+type Document struct {
+	Time     time.Time
+	PCR0     string
+	UserData []byte
+}
+
+// Verify checks an attestation's signature and its certificates, at the time it names, up to the root certificate whose
+// SHA-256 is given: RootSHA256, except in tests.
+func Verify(doc []byte, root string) (*Document, error) {
 	v, err := decode(doc)
 	if err != nil {
 		return nil, err
@@ -125,8 +140,8 @@ func Verify(doc []byte) (*Document, error) {
 			between.AddCert(cert)
 			continue
 		}
-		if sum := sha256.Sum256(der); hex.EncodeToString(sum[:]) != RootSHA256 {
-			return nil, errors.New("the root certificate is not the AWS Nitro root")
+		if sum := sha256.Sum256(der); hex.EncodeToString(sum[:]) != root {
+			return nil, errors.New("its root certificate is not the AWS Nitro root")
 		}
 		roots.AddCert(cert)
 	}
@@ -149,6 +164,5 @@ func Verify(doc []byte) (*Document, error) {
 	pcr0, _ := pcrs[uint64(0)].([]byte)
 	out.PCR0 = hex.EncodeToString(pcr0)
 	out.UserData, _ = p["user_data"].([]byte)
-	out.PublicKey, _ = p["public_key"].([]byte)
 	return out, nil
 }
