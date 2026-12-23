@@ -95,3 +95,20 @@ vsock and the Nitro calls exist only on an enclave host, so `aws/run.sh` is thei
 `aws/stack.yaml` makes three machines in a network of their own. Each deletes itself after four hours. `aws/run.sh`
 builds the image, runs every measurement and the hostile cases, and writes `runs/aws-…/report.md`. Deleting the stack
 removes everything.
+
+## The image that has run
+
+On 2026-12-23 commit 9758ebf ran in AWS Oregon and made 25 receipts, counts 1 to 50. `image/config.json` is the target
+list that was in the image, and its fingerprint is
+
+`PCR0 c4b6357bf44505aa9b164ab9abf44cf1071d1feef0c5c54d0a0b47ca18075f6a91a7805457cdc1646232fff73844ee85`
+
+Go stamps the commit into a program, so rebuild from a clean checkout of 9758ebf with Go 1.27.5. The enclave program's
+SHA-256 is `e2debaca969bf286f080333475e880975eb3e96c763b77cf8b9c50b81102b507`.
+
+One of its receipts is `internal/receipt/testdata/receipt.json`: counts 27 and 28, 5,000 rounds, fastest 272.4 µs, so the
+stand-in for the chip was at most 40.9 km from the enclave. `go test ./internal/receipt` checks it up to the AWS root.
+
+## License
+
+Copyright (c) 2026 Argento Computing Inc. All rights reserved. See `LICENSE`.

@@ -1,0 +1,9 @@
+Copyright (c) 2025-2026 Argento Computing Inc. All rights reserved.
+
+The source code and related materials in this repository are proprietary and are not licensed for copying, modification, distribution, sublicensing, or commercial use except pursuant to a separate written agreement with the copyright owner or as expressly granted below.
+
+Verification grant. Permission is granted, free of charge and irrevocably, to any person obtaining a copy of this software, to copy, build, and run the software solely for the purposes of verifying BitGraph proofs and of reproducing and auditing the published enclave measurements. This permission does not extend to constructing proofs, operating a proof-issuing service, or any other use.
+
+Certain prior versions of this software were distributed under the Apache License, Version 2.0. Nothing in this notice is intended to revoke rights validly granted with respect to those prior versions.
+
+Patent pending. Verification of BitGraph proofs is and remains permissionless.

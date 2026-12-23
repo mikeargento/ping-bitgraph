@@ -1,0 +1,1 @@
+{"parent":{"key":"af857c47acce0cb2b2a00b0cc78dea6825c44b0796114483d060d2e16fb608ef","dial":"vsock:3:7100"},"same-zone":{"key":"55322427a7031cae892966a38caa900a8927eb350e9bcadda2c00e8ebc415283","dial":"vsock:3:7101"},"other-zone":{"key":"b13a68a658af7d906b2069892c61596230aa7d8102672bcb225f4eb37513bd3c","dial":"vsock:3:7102"}}
