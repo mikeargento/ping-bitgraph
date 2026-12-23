@@ -19,8 +19,11 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildi
 parent 'for i in $(seq 50); do [ -e ready ] && exit 0; sleep 1; done; echo "the parent is still installing; run this again"; exit 1'
 
 echo "== responders: each makes its own long-term key, which never leaves it"
+# A program that is running cannot be written over, so what an earlier run left behind is stopped first.
+parent 'pkill -x host || true; sleep 0.3'
+for ip in "$SAME" "$OTHER"; do far "$ip" 'pkill -x host || true; sleep 0.3'; done
 scp -q "${OPTS[@]}" bin/linux/host bin/linux/enclave Dockerfile "ec2-user@$PARENT:"
-start='pkill -x host || true; [ -e responder.key ] || ./host keygen -out responder.key > responder.pub; cat responder.pub'
+start='[ -e responder.key ] || ./host keygen -out responder.key > responder.pub; cat responder.pub'
 for ip in "$SAME" "$OTHER"; do scp -q "${OPTS[@]}" -o ProxyCommand="$JUMP" bin/linux/host "ec2-user@$ip:"; done
 KP=$(parent "$start") KS=$(far "$SAME" "$start") KO=$(far "$OTHER" "$start")
 
