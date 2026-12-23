@@ -63,7 +63,6 @@ Resources:
       KeyName: !Ref Key
       EnclaveOptions: {Enabled: true}
       InstanceInitiatedShutdownBehavior: terminate
-      MetadataOptions: {HttpTokens: required}
       BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 16, VolumeType: gp3, DeleteOnTermination: true}}]
       NetworkInterfaces: [{DeviceIndex: "0", SubnetId: !Ref SubnetA, AssociatePublicIpAddress: true, GroupSet: [!Ref ParentGroup]}]
       Tags: [{Key: Name, Value: ping-timing parent}]
@@ -83,7 +82,6 @@ Resources:
       InstanceType: !Ref ResponderType
       KeyName: !Ref Key
       InstanceInitiatedShutdownBehavior: terminate
-      MetadataOptions: {HttpTokens: required}
       BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 8, VolumeType: gp3, DeleteOnTermination: true}}]
       SubnetId: !Ref SubnetA
       SecurityGroupIds: [!Ref ResponderGroup]
@@ -96,7 +94,6 @@ Resources:
       InstanceType: !Ref ResponderType
       KeyName: !Ref Key
       InstanceInitiatedShutdownBehavior: terminate
-      MetadataOptions: {HttpTokens: required}
       BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 8, VolumeType: gp3, DeleteOnTermination: true}}]
       SubnetId: !Ref SubnetB
       SecurityGroupIds: [!Ref ResponderGroup]

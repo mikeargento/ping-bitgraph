@@ -1,14 +1,17 @@
 #!/bin/bash
 # Runs the whole experiment on the three machines of stack.yaml, from this computer, and brings the results back.
 #   aws/run.sh PARENT_PUBLIC_IP SAME_ZONE_PRIVATE_IP OTHER_ZONE_PRIVATE_IP
+# CHIP=root@ADDRESS adds a fourth machine, outside AWS, with ports 22 and 7001 open.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-PARENT=$1 SAME=$2 OTHER=$3 KEY=keys/ssh ROUNDS=${ROUNDS:-5000}
+PARENT=$1 SAME=$2 OTHER=$3 KEY=keys/ssh ROUNDS=${ROUNDS:-5000} CHIP=${CHIP:-}
 OUT=runs/aws-$(date -u +%Y%m%dT%H%M%SZ)
 OPTS=(-i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=keys/known_hosts -o ConnectTimeout=15)
 JUMP="ssh ${OPTS[*]} -W %h:%p ec2-user@$PARENT"
 parent() { ssh "${OPTS[@]}" "ec2-user@$PARENT" "$@"; }
 far() { local ip=$1; shift; ssh "${OPTS[@]}" -o ProxyCommand="$JUMP" "ec2-user@$ip" "$@"; }
+chip() { ssh "${OPTS[@]}" "$CHIP" "$@"; }
+FAR="same-zone other-zone${CHIP:+ confidential-vm}"
 
 echo "== build"
 mkdir -p bin/linux "$OUT"
@@ -21,10 +24,23 @@ start='pkill -x host || true; [ -e responder.key ] || ./host keygen -out respond
 for ip in "$SAME" "$OTHER"; do scp -q "${OPTS[@]}" -o ProxyCommand="$JUMP" bin/linux/host "ec2-user@$ip:"; done
 KP=$(parent "$start") KS=$(far "$SAME" "$start") KO=$(far "$OTHER" "$start")
 
-echo "== enclave image, with the three keys pinned in it"
-config() { printf '{"parent":{"key":"%s","dial":"%s"},"same-zone":{"key":"%s","dial":"%s"},"other-zone":{"key":"%s","dial":"%s"}}\n' "$KP" "$1" "$KS" "$2" "$KO" "$3"; }
-config vsock:3:7100 vsock:3:7101 vsock:3:7102 | parent 'cat > config.json'
-config tcp:127.0.0.1:7001 "tcp:$SAME:7001" "tcp:$OTHER:7001" | parent 'cat > direct.json'
+KC='' DIR=''
+if [ -n "$CHIP" ]; then
+  # Its system disk is read-only, so find somewhere that takes a file and lets it run.
+  DIR=$(chip 'for d in "$HOME" /var/lib /home /mnt/* /data /user-data /var/tmp /tmp /run /dev/shm; do t="$d/ping-timing"; mkdir -p "$t" 2>/dev/null || continue; printf "#!/bin/sh\nexit 0\n" > "$t/x" 2>/dev/null && chmod +x "$t/x" && "$t/x" 2>/dev/null && echo "$t" && exit 0; done; echo "nowhere to run" >&2; exit 1')
+  chip "pkill -x host; rm -f $DIR/host; cat > $DIR/host && chmod +x $DIR/host" < bin/linux/host
+  KC=$(chip "cd $DIR && { [ -e responder.key ] || ./host keygen -out responder.key > responder.pub; cat responder.pub; }")
+fi
+
+echo "== enclave image, with every key pinned in it"
+target() { printf '"%s":{"key":"%s","dial":"%s"}' "$@"; }
+config() {
+  printf '{%s,%s,%s' "$(target parent "$KP" "$1")" "$(target same-zone "$KS" "$2")" "$(target other-zone "$KO" "$3")"
+  [ -z "$CHIP" ] || printf ',%s' "$(target confidential-vm "$KC" "$4")"
+  printf '}\n'
+}
+config vsock:3:7100 vsock:3:7101 vsock:3:7102 vsock:3:7103 | parent 'cat > config.json'
+config tcp:127.0.0.1:7001 "tcp:$SAME:7001" "tcp:$OTHER:7001" "tcp:${CHIP#*@}:7001" | parent 'cat > direct.json'
 parent 'docker build -q -t ping-timing . && nitro-cli build-enclave --docker-uri ping-timing:latest --output-file ping.eif' > "$OUT/image.txt"
 PCR0=$(grep -o '"PCR0": *"[0-9a-f]*"' "$OUT/image.txt" | grep -o '[0-9a-f]\{96\}')
 parent 'nitro-cli terminate-enclave --all >/dev/null 2>&1; rm -rf runs; nitro-cli run-enclave --eif-path ping.eif --cpu-count 2 --memory 512 --enclave-cid 16' > "$OUT/enclave.txt"
@@ -34,14 +50,15 @@ bg() { echo "nohup ./host $* < /dev/null > /dev/null 2>&1 &"; }
 mode() {
   far "$SAME" "pkill -x host; sleep 0.3; $(bg responder -listen tcp:0.0.0.0:7001 "$2")"
   far "$OTHER" "pkill -x host; sleep 0.3; $(bg responder -listen tcp:0.0.0.0:7001 "$2")"
-  parent "pkill -x host; sleep 0.3; $(bg responder -listen vsock:any:7100 "$2") $(bg relay -listen vsock:any:7101 -dial "tcp:$SAME:7001" "$1") $(bg relay -listen vsock:any:7102 -dial "tcp:$OTHER:7001" "$1") sleep 0.7"
+  parent "pkill -x host; sleep 0.3; $(bg responder -listen vsock:any:7100 "$2") $(bg relay -listen vsock:any:7101 -dial "tcp:$SAME:7001" "$1") $(bg relay -listen vsock:any:7102 -dial "tcp:$OTHER:7001" "$1") ${CHIP:+$(bg relay -listen vsock:any:7103 -dial "tcp:${CHIP#*@}:7001" "$1")} sleep 0.7"
+  [ -z "$CHIP" ] || chip "cd $DIR; pkill -x host; sleep 0.3; $(bg responder -listen tcp:0.0.0.0:7001 "$2")"
 }
 
 for spin in "" "-spin"; do
   echo "== four paths, ${spin:-waiting}"
   mode "$spin" "$spin"
-  for t in parent same-zone other-zone; do parent "./host run -target $t -rounds $ROUNDS $spin"; done
-  for t in same-zone other-zone; do parent "./host baseline -config direct.json -target $t -rounds $ROUNDS $spin"; done
+  for t in parent $FAR; do parent "./host run -target $t -rounds $ROUNDS $spin"; done
+  for t in $FAR; do parent "./host baseline -config direct.json -target $t -rounds $ROUNDS $spin"; done
 done
 for d in 1ms 5ms; do
   echo "== the relay holds answers back $d"
