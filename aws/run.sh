@@ -1,0 +1,63 @@
+#!/bin/bash
+# Runs the whole experiment on the three machines of stack.yaml, from this computer, and brings the results back.
+#   aws/run.sh PARENT_PUBLIC_IP SAME_ZONE_PRIVATE_IP OTHER_ZONE_PRIVATE_IP
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PARENT=$1 SAME=$2 OTHER=$3 KEY=keys/ssh ROUNDS=${ROUNDS:-5000}
+OUT=runs/aws-$(date -u +%Y%m%dT%H%M%SZ)
+OPTS=(-i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=keys/known_hosts -o ConnectTimeout=15)
+JUMP="ssh ${OPTS[*]} -W %h:%p ec2-user@$PARENT"
+parent() { ssh "${OPTS[@]}" "ec2-user@$PARENT" "$@"; }
+far() { local ip=$1; shift; ssh "${OPTS[@]}" -o ProxyCommand="$JUMP" "ec2-user@$ip" "$@"; }
+
+echo "== build"
+mkdir -p bin/linux "$OUT"
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o bin/linux/ ./cmd/...
+parent 'for i in $(seq 50); do [ -e ready ] && exit 0; sleep 1; done; echo "the parent is still installing; run this again"; exit 1'
+
+echo "== responders: each makes its own long-term key, which never leaves it"
+scp -q "${OPTS[@]}" bin/linux/host bin/linux/enclave Dockerfile "ec2-user@$PARENT:"
+start='pkill -x host || true; [ -e responder.key ] || ./host keygen -out responder.key > responder.pub; cat responder.pub'
+for ip in "$SAME" "$OTHER"; do scp -q "${OPTS[@]}" -o ProxyCommand="$JUMP" bin/linux/host "ec2-user@$ip:"; done
+KP=$(parent "$start") KS=$(far "$SAME" "$start") KO=$(far "$OTHER" "$start")
+
+echo "== enclave image, with the three keys pinned in it"
+config() { printf '{"parent":{"key":"%s","dial":"%s"},"same-zone":{"key":"%s","dial":"%s"},"other-zone":{"key":"%s","dial":"%s"}}\n' "$KP" "$1" "$KS" "$2" "$KO" "$3"; }
+config vsock:3:7100 vsock:3:7101 vsock:3:7102 | parent 'cat > config.json'
+config tcp:127.0.0.1:7001 "tcp:$SAME:7001" "tcp:$OTHER:7001" | parent 'cat > direct.json'
+parent 'docker build -q -t ping-timing . && nitro-cli build-enclave --docker-uri ping-timing:latest --output-file ping.eif' > "$OUT/image.txt"
+PCR0=$(grep -o '"PCR0": *"[0-9a-f]*"' "$OUT/image.txt" | grep -o '[0-9a-f]\{96\}')
+parent 'nitro-cli terminate-enclave --all >/dev/null 2>&1; rm -rf runs; nitro-cli run-enclave --eif-path ping.eif --cpu-count 2 --memory 512 --enclave-cid 16' > "$OUT/enclave.txt"
+
+# mode FLAGS FAR_FLAGS: restart everything outside the enclave, spinning or waiting, honest or not.
+bg() { echo "nohup ./host $* < /dev/null > /dev/null 2>&1 &"; }
+mode() {
+  far "$SAME" "pkill -x host; sleep 0.3; $(bg responder -listen tcp:0.0.0.0:7001 "$2")"
+  far "$OTHER" "pkill -x host; sleep 0.3; $(bg responder -listen tcp:0.0.0.0:7001 "$2")"
+  parent "pkill -x host; sleep 0.3; $(bg responder -listen vsock:any:7100 "$2") $(bg relay -listen vsock:any:7101 -dial "tcp:$SAME:7001" "$1") $(bg relay -listen vsock:any:7102 -dial "tcp:$OTHER:7001" "$1") sleep 0.7"
+}
+
+for spin in "" "-spin"; do
+  echo "== four paths, ${spin:-waiting}"
+  mode "$spin" "$spin"
+  for t in parent same-zone other-zone; do parent "./host run -target $t -rounds $ROUNDS $spin"; done
+  for t in same-zone other-zone; do parent "./host baseline -config direct.json -target $t -rounds $ROUNDS $spin"; done
+done
+for d in 1ms 5ms; do
+  echo "== the relay holds answers back $d"
+  mode "-spin -delay $d" -spin
+  parent "./host run -target same-zone -rounds 500 -spin -note 'relay adds $d'"
+done
+for c in challenge answer replay early; do
+  echo "== the relay cheats: $c"
+  mode "-cheat $c" ""
+  parent "./host run -target same-zone -rounds 500 -note 'relay cheats: $c'"
+done
+echo "== a responder with the wrong key"
+mode "" ""
+far "$SAME" "pkill -x host; sleep 0.3; rm -f wrong.key; ./host keygen -out wrong.key > /dev/null; $(bg responder -listen tcp:0.0.0.0:7001 -key wrong.key)"
+parent "./host run -target same-zone -rounds 500 -note 'wrong key'"
+
+echo "== results"
+scp -q -r "${OPTS[@]}" "ec2-user@$PARENT:runs" "$OUT/results"
+go run ./cmd/host report -pcr0 "$PCR0" "$OUT"/results/*.json | tee "$OUT/report.md"

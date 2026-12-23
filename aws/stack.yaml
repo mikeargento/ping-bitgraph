@@ -1,0 +1,110 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Ping timing experiment. Three small machines in a network of their own. They touch nothing else in the account.
+  Each one shuts down and is deleted after four hours, whatever happens. Deleting the stack removes the rest.
+
+Parameters:
+  SshPublicKey: {Type: String, Description: Public half of the key made for this experiment}
+  SshFrom: {Type: String, Description: "The one address allowed to log in, such as 203.0.113.7/32", AllowedPattern: '^\d+\.\d+\.\d+\.\d+/32$'}
+  Image: {Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}
+  ParentType: {Type: String, Default: c6i.xlarge}
+  ResponderType: {Type: String, Default: c6i.large}
+  Minutes: {Type: Number, Default: 240, MaxValue: 480, Description: Every machine deletes itself after this long}
+
+Resources:
+  Key:
+    Type: AWS::EC2::KeyPair
+    Properties: {KeyName: !Sub "${AWS::StackName}", PublicKeyMaterial: !Ref SshPublicKey}
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties: {CidrBlock: 10.77.0.0/16, Tags: [{Key: Name, Value: ping-timing}]}
+  Gateway: {Type: AWS::EC2::InternetGateway}
+  Attach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref Gateway}
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, CidrBlock: 10.77.1.0/24, AvailabilityZone: !Select [0, !GetAZs ""]}
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, CidrBlock: 10.77.2.0/24, AvailabilityZone: !Select [1, !GetAZs ""]}
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Vpc}
+  Out:
+    Type: AWS::EC2::Route
+    DependsOn: Attach
+    Properties: {RouteTableId: !Ref Routes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Gateway}
+  RoutesA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetA, RouteTableId: !Ref Routes}
+
+  ParentGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Log in from one address
+      VpcId: !Ref Vpc
+      SecurityGroupIngress: [{IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref SshFrom}]
+  ResponderGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Reached from the parent only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 22, ToPort: 22, SourceSecurityGroupId: !Ref ParentGroup}
+        - {IpProtocol: tcp, FromPort: 7001, ToPort: 7001, SourceSecurityGroupId: !Ref ParentGroup}
+
+  Parent:
+    Type: AWS::EC2::Instance
+    DependsOn: Out
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref ParentType
+      KeyName: !Ref Key
+      EnclaveOptions: {Enabled: true}
+      InstanceInitiatedShutdownBehavior: terminate
+      MetadataOptions: {HttpTokens: required}
+      BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 16, VolumeType: gp3, DeleteOnTermination: true}}]
+      NetworkInterfaces: [{DeviceIndex: "0", SubnetId: !Ref SubnetA, AssociatePublicIpAddress: true, GroupSet: [!Ref ParentGroup]}]
+      Tags: [{Key: Name, Value: ping-timing parent}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          shutdown -h +${Minutes}
+          dnf install -y docker aws-nitro-enclaves-cli aws-nitro-enclaves-cli-devel
+          printf -- '---\nmemory_mib: 512\ncpu_count: 2\n' > /etc/nitro_enclaves/allocator.yaml
+          systemctl enable --now docker nitro-enclaves-allocator
+          usermod -aG ne,docker ec2-user
+          touch /home/ec2-user/ready
+  SameZone:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref ResponderType
+      KeyName: !Ref Key
+      InstanceInitiatedShutdownBehavior: terminate
+      MetadataOptions: {HttpTokens: required}
+      BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 8, VolumeType: gp3, DeleteOnTermination: true}}]
+      SubnetId: !Ref SubnetA
+      SecurityGroupIds: [!Ref ResponderGroup]
+      Tags: [{Key: Name, Value: ping-timing same zone}]
+      UserData: {Fn::Base64: !Sub "#!/bin/bash\nshutdown -h +${Minutes}\n"}
+  OtherZone:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref ResponderType
+      KeyName: !Ref Key
+      InstanceInitiatedShutdownBehavior: terminate
+      MetadataOptions: {HttpTokens: required}
+      BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 8, VolumeType: gp3, DeleteOnTermination: true}}]
+      SubnetId: !Ref SubnetB
+      SecurityGroupIds: [!Ref ResponderGroup]
+      Tags: [{Key: Name, Value: ping-timing other zone}]
+      UserData: {Fn::Base64: !Sub "#!/bin/bash\nshutdown -h +${Minutes}\n"}
+
+Outputs:
+  ParentAddress: {Value: !GetAtt Parent.PublicIp}
+  SameZoneAddress: {Value: !GetAtt SameZone.PrivateIp}
+  OtherZoneAddress: {Value: !GetAtt OtherZone.PrivateIp}
+  Zones: {Value: !Sub "${Parent.AvailabilityZone} and ${OtherZone.AvailabilityZone}"}
