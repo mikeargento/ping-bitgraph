@@ -118,12 +118,13 @@ removes everything.
 
 ## The image that has run
 
-On 2026-12-23 commit 9758ebf ran in AWS Oregon and made 25 receipts, counts 1 to 50, with the fingerprint
+On 2026-12-23 commit 591e243 ran in AWS Oregon and made 25 receipts, counts 1 to 50, with the fingerprint
 
-`PCR0 c4b6357bf44505aa9b164ab9abf44cf1071d1feef0c5c54d0a0b47ca18075f6a91a7805457cdc1646232fff73844ee85`
+`PCR0 dcf788a3458043459483ca8cdcd9fba884225280a108d10cd2b0d10ac9420e48f1a66b9d164f0ded0604c419369e6671`
 
-Those receipts have an earlier layout, `bitgraph-ping/1`. Commit eed8a59 checks them, holds one of them and says how to
-rebuild the image. The layout described here has not run on AWS yet.
+`internal/result/testdata/ping.json` is one of them, with its receipt beside it, and `go test` checks the two up to AWS's
+root certificate. `image/config.json` is the target list that image held. The image was built with Go 1.27.5, Docker 25.0.14
+and Nitro CLI 1.5.4.
 
 ## License
 
