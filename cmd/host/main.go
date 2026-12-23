@@ -17,17 +17,18 @@ import (
 	"time"
 
 	"pingtiming/internal/ping"
+	"pingtiming/internal/receipt"
 	"pingtiming/internal/relay"
-	"pingtiming/internal/result"
 	"pingtiming/internal/sock"
 )
 
 const usage = `host keygen    -out FILE                          make a responder's long-term key; prints the public half
 host responder -listen ADDR -key FILE [-spin]
 host relay     -listen ADDR -dial ADDR [-spin] [-delay 2ms] [-cheat challenge|answer|replay|early]
-host run       -control ADDR -target NAME        ask the enclave for sessions
+host run       -control ADDR -target NAME        ask the enclave to test a chip; writes a receipt
 host baseline  -config FILE -target NAME         the same measurement from here, with no enclave
-host report    [-pcr0 HEX] RESULT.json ...
+host check     [-pcr0 HEX] RECEIPT.json          check one receipt and say what it shows
+host report    [-pcr0 HEX] RECEIPT.json ...
 Addresses are tcp:IP:PORT or vsock:CID:PORT.`
 
 func main() {
@@ -36,7 +37,7 @@ func main() {
 		log.Fatal(usage)
 	}
 	commands := map[string]func([]string) error{
-		"keygen": keygen, "responder": responder, "relay": relayCmd, "run": run, "baseline": baseline, "report": report,
+		"keygen": keygen, "responder": responder, "relay": relayCmd, "run": run, "baseline": baseline, "report": report, "check": checkCmd,
 	}
 	f, ok := commands[os.Args[1]]
 	if !ok {
@@ -141,7 +142,7 @@ func relayCmd(args []string) error {
 
 type runFlags struct {
 	*flag.FlagSet
-	req    result.Request
+	req    receipt.Request
 	n      *int
 	out    *string
 	note   *string
@@ -160,18 +161,18 @@ func newRunFlags(name string) *runFlags {
 	return f
 }
 
-func (f *runFlags) sessions(one func(result.Request) (*result.Envelope, error)) error {
+func (f *runFlags) sessions(one func(receipt.Request) (*receipt.Receipt, error)) error {
 	f.req.Target = *f.target
 	if err := os.MkdirAll(*f.out, 0o755); err != nil {
 		return err
 	}
 	for range *f.n {
-		env, err := one(f.req)
+		r, err := one(f.req)
 		if err != nil {
 			return err
 		}
-		env.Note = *f.note
-		b, err := json.Marshal(env)
+		r.Note = *f.note
+		b, err := json.Marshal(r)
 		if err != nil {
 			return err
 		}
@@ -192,7 +193,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	return f.sessions(func(req result.Request) (*result.Envelope, error) {
+	return f.sessions(func(req receipt.Request) (*receipt.Receipt, error) {
 		c, err := sock.Dial(addr, false)
 		if err != nil {
 			return nil, err
@@ -217,7 +218,7 @@ func run(args []string) error {
 			return nil, err
 		}
 		var out struct {
-			result.Envelope
+			receipt.Receipt
 			Error string `json:"error"`
 		}
 		if err := json.Unmarshal(b, &out); err != nil {
@@ -226,7 +227,7 @@ func run(args []string) error {
 		if out.Error != "" {
 			return nil, errors.New(out.Error)
 		}
-		return &out.Envelope, nil
+		return &out.Receipt, nil
 	})
 }
 
@@ -234,14 +235,13 @@ func baseline(args []string) error {
 	f := newRunFlags("baseline")
 	config := f.String("config", "direct.json", "")
 	f.Parse(args)
-	cfg, err := result.LoadConfig(*config)
+	cfg, err := receipt.LoadConfig(*config)
 	if err != nil {
 		return err
 	}
-	_, key, err := ed25519.GenerateKey(rand.Reader)
+	line, err := receipt.NewLine(false)
 	if err != nil {
 		return err
 	}
-	p := &result.Prober{Key: key}
-	return f.sessions(func(req result.Request) (*result.Envelope, error) { return p.Run(cfg, req) })
+	return f.sessions(func(req receipt.Request) (*receipt.Receipt, error) { return line.Test(cfg, req) })
 }

@@ -76,7 +76,7 @@ func (r *Responder) Serve(c *sock.Conn) (uint32, error) {
 				return count, err
 			}
 			// Kept until the answer has gone, so the record never slows the round it records.
-			tr.add(round, in[8:], mac)
+			tr.add(round, in[8:])
 			count++
 		case typeEnd:
 			sum := tr.sum()

@@ -1,5 +1,6 @@
-// Command enclave is the whole program inside the enclave. It waits for a request on its control port, times one
-// session against one pinned responder, and hands back a signed result.
+// Command enclave is the whole program inside the enclave. It waits for a request on its control port. Then, in one
+// piece: it draws a hidden TOT at one count, times the chip the request names with challenges made from that TOT, binds
+// the chip and its fastest round at the next count, and hands back one receipt.
 //
 // Whoever sends the request chooses the target's name, how many rounds and how long to wait for each. They cannot
 // choose the key a target must prove: that is in the measured image.
@@ -7,9 +8,6 @@ package main
 
 import (
 	"bufio"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"flag"
@@ -17,8 +15,7 @@ import (
 	"log"
 	"time"
 
-	"pingtiming/internal/nsm"
-	"pingtiming/internal/result"
+	"pingtiming/internal/receipt"
 	"pingtiming/internal/sock"
 )
 
@@ -28,18 +25,11 @@ func main() {
 	plain := flag.Bool("plain", false, "run outside an enclave, without attestation, for local tests")
 	flag.Parse()
 
-	cfg, err := result.LoadConfig(*config)
+	cfg, err := receipt.LoadConfig(*config)
 	check(err)
-	// The signing key lives in this memory only. Its seed draws on the kernel and the Nitro hardware together.
-	seed := make([]byte, 32, 64)
-	rand.Read(seed)
-	if !*plain {
-		hw, err := nsm.Random()
-		check(err)
-		seed = append(seed, hw...)
-	}
-	mixed := sha256.Sum256(seed)
-	p := &result.Prober{Key: ed25519.NewKeyFromSeed(mixed[:]), Attested: !*plain}
+	// The keys and the count live in this memory only and end with it.
+	line, err := receipt.NewLine(!*plain)
+	check(err)
 
 	addr, err := sock.Parse(*control)
 	check(err)
@@ -49,27 +39,27 @@ func main() {
 	for {
 		c, err := l.Accept(false)
 		check(err)
-		if err := serve(c, p, cfg); err != nil {
+		if err := serve(c, line, cfg); err != nil {
 			log.Print(err)
 		}
 		c.Close()
 	}
 }
 
-func serve(c *sock.Conn, p *result.Prober, cfg result.Config) error {
+func serve(c *sock.Conn, l *receipt.Line, cfg receipt.Config) error {
 	c.SetWait(10 * time.Second)
 	line, err := bufio.NewReaderSize(reader{c}, 1024).ReadSlice('\n')
 	if err != nil {
 		return err
 	}
-	var req result.Request
+	var req receipt.Request
 	var out any
 	if err := json.Unmarshal(line, &req); err != nil {
 		out = map[string]string{"error": err.Error()}
-	} else if env, err := p.Run(cfg, req); err != nil {
+	} else if r, err := l.Test(cfg, req); err != nil {
 		out = map[string]string{"error": err.Error()}
 	} else {
-		out = env
+		out = r
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

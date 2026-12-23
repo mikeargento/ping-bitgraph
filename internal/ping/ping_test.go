@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"sync"
@@ -14,6 +15,8 @@ import (
 	"pingtiming/internal/relay"
 	"pingtiming/internal/sock"
 )
+
+var secret = sha256.Sum256([]byte("a hidden random number"))
 
 var local = sock.Addr{IP: [4]byte{127, 0, 0, 1}}
 
@@ -74,7 +77,7 @@ func (p path) dial(t *testing.T) *sock.Conn {
 
 func (p path) probe(t *testing.T, rounds int, timeout time.Duration) (*ping.Session, error) {
 	t.Helper()
-	return ping.Probe(p.dial(t), ping.Config{Pinned: p.pinned, Rounds: rounds, Timeout: timeout, Extra: []byte("test")})
+	return ping.Probe(p.dial(t), ping.Config{Pinned: p.pinned, Rounds: rounds, Timeout: timeout, Secret: secret})
 }
 
 func count(s *ping.Session, want ping.Status) int { return bytes.Count(s.Status, []byte{want}) }
@@ -104,6 +107,10 @@ func TestHonest(t *testing.T) {
 		if count(s, ping.OK) != 2000 || !s.TranscriptOK || s.Late != 0 || s.Problem != "" {
 			t.Fatalf("%d of 2000 valid, transcript %v, late %d, %q", count(s, ping.OK), s.TranscriptOK, s.Late, s.Problem)
 		}
+		// The released random number gives back the very challenges the responder signed, and no other number does.
+		if !bytes.Equal(ping.Transcript(secret, s.ID, 2000), s.Transcript) || bytes.Equal(ping.Transcript([32]byte{1}, s.ID, 2000), s.Transcript) {
+			t.Fatal("the challenges do not come from the random number")
+		}
 	})
 }
 
@@ -123,7 +130,8 @@ func TestWrongSessionKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if count(s, ping.Bad) != 200 || s.TranscriptOK {
+		// The responder signs the challenges it saw, and it did see them. It is its answers that are all refused.
+		if count(s, ping.Bad) != 200 || !s.TranscriptOK {
 			t.Fatalf("%d of 200 refused, transcript %v", count(s, ping.Bad), s.TranscriptOK)
 		}
 	})
@@ -224,6 +232,9 @@ func TestWhatTheRelaySees(t *testing.T) {
 		if f := seen[at : at+ping.FrameLen]; f[0] == 'C' {
 			asked = append(asked, string(f[8:]))
 		}
+	}
+	if bytes.Contains(seen, secret[:]) {
+		t.Fatal("the relay saw the random number")
 	}
 	slices.Sort(asked)
 	if len(asked) != rounds || len(slices.Compact(asked)) != rounds {

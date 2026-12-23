@@ -5,7 +5,6 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -20,12 +19,14 @@ import (
 type Status = byte
 
 const (
-	OK       Status = 'k' // the right answer came back in time
-	Timeout  Status = 't' // nothing came back in time
-	Bad      Status = 'b' // something came back, and it was not the answer
-	NotRun   Status = '-' // the connection was lost before this round
-	maxRound        = 1 << 20
+	OK      Status = 'k' // the right answer came back in time
+	Timeout Status = 't' // nothing came back in time
+	Bad     Status = 'b' // something came back, and it was not the answer
+	NotRun  Status = '-' // the connection was lost before this round
 )
+
+// MaxRounds is the most one session may ask for.
+const MaxRounds = 1 << 20
 
 // Config is one session's settings.
 type Config struct {
@@ -33,9 +34,8 @@ type Config struct {
 	Rounds  int
 	Timeout time.Duration // per round
 
-	// Extra is mixed into every challenge beside the kernel's randomness. In the enclave it comes from the Nitro
-	// hardware. It is drawn for this session, never released, and is not a TOT.
-	Extra []byte
+	// Secret is the TOT's random number. Every challenge is made from it, so it stays hidden until the last round is over.
+	Secret [32]byte
 }
 
 // Session is everything the prober measured. NS[i] is round i's time, whatever its status.
@@ -46,7 +46,7 @@ type Session struct {
 	Late          int // answers that arrived after their round had timed out, and were thrown away
 	Transcript    []byte
 	TranscriptSig []byte
-	TranscriptOK  bool   // the responder signed exactly the challenges sent and the answers expected
+	TranscriptOK  bool   // the responder signed exactly the challenges sent
 	Problem       string // why the session or its transcript failed, if it did
 }
 
@@ -54,7 +54,7 @@ var ErrHandshake = errors.New("the responder did not prove it holds the pinned k
 
 // Probe runs one session on c.
 func Probe(c *sock.Conn, cfg Config) (*Session, error) {
-	if cfg.Rounds < 1 || cfg.Rounds > maxRound || cfg.Timeout <= 0 {
+	if cfg.Rounds < 1 || cfg.Rounds > MaxRounds || cfg.Timeout <= 0 {
 		return nil, errors.New("rounds or timeout out of range")
 	}
 	s, err := handshake(c, cfg.Pinned)
@@ -121,27 +121,21 @@ type runner struct {
 	tr      *transcript
 	timeout int64
 
-	seed      [32 + 32 + 4]byte // extra, kernel randomness, round number
-	challenge [32]byte
-	out       [FrameLen]byte
-	in        [FrameLen]byte
-	have      int // bytes of in already read
+	ch   *challenger
+	out  [FrameLen]byte
+	in   [FrameLen]byte
+	have int // bytes of in already read
 }
 
 func newRunner(c *sock.Conn, s session, cfg Config) *runner {
-	r := &runner{c: c, id: s.id, ans: newAnswerer(s), tr: newTranscript(s), timeout: int64(cfg.Timeout)}
-	extra := sha256.Sum256(cfg.Extra)
-	copy(r.seed[:32], extra[:])
-	return r
+	return &runner{c: c, id: s.id, ans: newAnswerer(s), tr: newTranscript(s), ch: newChallenger(cfg.Secret, s.id), timeout: int64(cfg.Timeout)}
 }
 
 // round runs one round. It returns an error only when the connection is gone.
 func (r *runner) round(n uint32, res *Session) error {
 	// A new challenge. It exists nowhere but in this memory until the write below.
-	rand.Read(r.seed[32:64])
-	r.seed[64], r.seed[65], r.seed[66], r.seed[67] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)
-	r.challenge = sha256.Sum256(r.seed[:])
-	putFrame(r.out[:], typeChallenge, n, r.challenge[:])
+	challenge := r.ch.next(n)
+	putFrame(r.out[:], typeChallenge, n, challenge)
 
 	var t1 int64
 	status := Timeout
@@ -170,11 +164,11 @@ func (r *runner) round(n uint32, res *Session) error {
 		break
 	}
 	// The clock has stopped. Now check.
-	want := r.ans.answer(n, r.challenge[:])
+	want := r.ans.answer(n, challenge)
 	if status == Bad && r.in[0] == typeAnswer && frameRound(r.in[:]) == n && subtle.ConstantTimeCompare(r.in[8:], want) == 1 {
 		status = OK
 	}
-	r.tr.add(n, r.challenge[:], want)
+	r.tr.add(n, challenge)
 	res.Status[n], res.NS[n] = status, t1-t0
 	return nil
 }

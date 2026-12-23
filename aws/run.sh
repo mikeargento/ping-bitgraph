@@ -4,7 +4,7 @@
 # CHIP=root@ADDRESS adds a fourth machine, outside AWS, with ports 22 and 7001 open.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-PARENT=$1 SAME=$2 OTHER=$3 KEY=keys/ssh ROUNDS=${ROUNDS:-5000} CHIP=${CHIP:-}
+PARENT=$1 SAME=$2 OTHER=$3 KEY=keys/ssh ROUNDS=${ROUNDS:-5000} SESSIONS=${SESSIONS:-3} CHIP=${CHIP:-}
 OUT=runs/aws-$(date -u +%Y%m%dT%H%M%SZ)
 OPTS=(-i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=keys/known_hosts -o ConnectTimeout=15)
 JUMP="ssh ${OPTS[*]} -W %h:%p ec2-user@$PARENT"
@@ -57,8 +57,8 @@ mode() {
 for spin in "" "-spin"; do
   echo "== four paths, ${spin:-waiting}"
   mode "$spin" "$spin"
-  for t in parent $FAR; do parent "./host run -target $t -rounds $ROUNDS $spin"; done
-  for t in $FAR; do parent "./host baseline -config direct.json -target $t -rounds $ROUNDS $spin"; done
+  for t in parent $FAR; do parent "./host run -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
+  for t in $FAR; do parent "./host baseline -config direct.json -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
 done
 for d in 1ms 5ms; do
   echo "== the relay holds answers back $d"
@@ -78,3 +78,5 @@ parent "./host run -target same-zone -rounds 500 -note 'wrong key'"
 echo "== results"
 scp -q -r "${OPTS[@]}" "ec2-user@$PARENT:runs" "$OUT/results"
 go run ./cmd/host report -pcr0 "$PCR0" "$OUT"/results/*.json | tee "$OUT/report.md"
+echo "== one receipt"
+go run ./cmd/host check -pcr0 "$PCR0" "$(ls "$OUT"/results/run-same-zone-*.json | head -1)"

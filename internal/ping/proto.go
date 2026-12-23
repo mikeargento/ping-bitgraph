@@ -16,7 +16,7 @@ import (
 )
 
 // Version names the protocol. It is inside every signature and every derived key.
-const Version = "bitgraph-ping-timing/1"
+const Version = "bitgraph-ping-timing/2"
 
 // Every message has a fixed length, so nothing is parsed while the clock runs.
 const (
@@ -98,10 +98,42 @@ func (a *answerer) answer(round uint32, challenge []byte) []byte {
 	return a.mac.Sum(a.out[:0])
 }
 
-// transcript is a running hash of every challenge and the answer the responder gave to it. Each end keeps its own.
+// challenger makes a session's challenges from the TOT's hidden random number, without allocating. While the number is
+// hidden no challenge can be guessed, even from all the ones before it. Once it is released anyone can make them again.
+type challenger struct {
+	mac hash.Hash
+	in  []byte // label, session id, round number
+	out [32]byte
+}
+
+func newChallenger(secret, id [32]byte) *challenger {
+	c := &challenger{mac: hmac.New(sha256.New, secret[:]), in: append(label("challenge"), id[:]...)}
+	c.in = append(c.in, 0, 0, 0, 0)
+	c.next(0)
+	c.next(0)
+	return c
+}
+
+func (c *challenger) next(round uint32) []byte {
+	binary.BigEndian.PutUint32(c.in[len(c.in)-4:], round)
+	c.mac.Reset()
+	c.mac.Write(c.in)
+	return c.mac.Sum(c.out[:0])
+}
+
+// Transcript makes a session's challenges again from the released random number and hashes them as both ends did.
+func Transcript(secret, sessionID [32]byte, count uint32) []byte {
+	c, t := newChallenger(secret, sessionID), newTranscript(session{id: sessionID})
+	for n := range count {
+		t.add(n, c.next(n))
+	}
+	return t.sum()
+}
+
+// transcript is a running hash of every challenge. Each end keeps its own.
 type transcript struct {
 	h   hash.Hash
-	buf [4 + 32 + 32]byte
+	buf [4 + 32]byte
 }
 
 func newTranscript(s session) *transcript {
@@ -111,10 +143,9 @@ func newTranscript(s session) *transcript {
 	return t
 }
 
-func (t *transcript) add(round uint32, challenge, answer []byte) {
+func (t *transcript) add(round uint32, challenge []byte) {
 	binary.BigEndian.PutUint32(t.buf[:4], round)
-	copy(t.buf[4:36], challenge)
-	copy(t.buf[36:], answer)
+	copy(t.buf[4:], challenge)
 	t.h.Write(t.buf[:])
 }
 

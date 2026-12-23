@@ -1,4 +1,4 @@
-package result
+package receipt
 
 import (
 	"math"
@@ -8,7 +8,7 @@ import (
 
 // KMPerMS turns a round trip into a distance: light in vacuum covers 299.8 km in a millisecond, there and back is half
 // that, rounded up. Nothing is subtracted for the time spent in software, so the distance can only be too large.
-const KMPerMS = 150.0
+const KMPerMS = 150
 
 // Stats sums up the valid rounds and counts the others.
 type Stats struct {
@@ -24,14 +24,14 @@ func Of(rs []*Checked) Stats {
 	var s Stats
 	var ns []int64
 	for _, r := range rs {
-		s.Asked += r.Rounds
-		s.Late += r.Late
-		s.NotRun += r.Rounds - len(r.Status)
-		for i := range r.Status {
-			switch r.Status[i] {
+		s.Asked += r.Bind.Asked
+		s.Late += r.Rounds.Late
+		s.NotRun += r.Bind.Asked - len(r.Rounds.Status)
+		for i := range r.Rounds.Status {
+			switch r.Rounds.Status[i] {
 			case 'k':
 				s.OK++
-				ns = append(ns, r.NS[i])
+				ns = append(ns, r.Rounds.NS[i])
 			case 't':
 				s.Timeouts++
 			case 'b':
