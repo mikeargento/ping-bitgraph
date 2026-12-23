@@ -75,22 +75,31 @@ type Conn struct {
 
 // Dial connects. Every read is spin or wait from then on.
 func Dial(a Addr, spin bool) (*Conn, error) {
-	var fd int
-	var err error
-	if a.Vsock {
-		fd, err = vsockDial(a)
-	} else {
-		fd, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
-		if err == nil {
-			if err = syscall.Connect(fd, &syscall.SockaddrInet4{Port: int(a.Port), Addr: a.IP}); err != nil {
-				syscall.Close(fd)
-			}
+	for {
+		fd, err := connect(a)
+		if err == syscall.EINTR {
+			continue // a signal cut it short, which says nothing about the other end; start again with a new socket
 		}
+		if err != nil {
+			return nil, err
+		}
+		return newConn(fd, spin, !a.Vsock)
 	}
+}
+
+func connect(a Addr) (int, error) {
+	if a.Vsock {
+		return vsockDial(a)
+	}
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err != nil {
-		return nil, err
+		return -1, err
 	}
-	return newConn(fd, spin, !a.Vsock)
+	if err := syscall.Connect(fd, &syscall.SockaddrInet4{Port: int(a.Port), Addr: a.IP}); err != nil {
+		syscall.Close(fd)
+		return -1, err
+	}
+	return fd, nil
 }
 
 func newConn(fd int, spin, tcp bool) (*Conn, error) {
