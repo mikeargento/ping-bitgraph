@@ -83,7 +83,8 @@ func report(args []string) error {
 			far = "none: no valid round"
 		}
 		for _, r := range groups[g] {
-			if !r.TranscriptOK {
+			// A stand-in's session counts only if it signed for its challenges. A GPU's rounds each stand alone.
+			if (r.GPU == nil && !r.TranscriptOK) || (r.GPU != nil && r.Valid == 0 && r.Problem != "") {
 				far = "none: " + r.Problem
 			}
 		}
