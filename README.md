@@ -207,15 +207,16 @@ Each round crosses the network between the enclave and the GPU, so the distance 
 
 **The image for any chip** ran in AWS Oregon on 2026-12-24 and has the fingerprint
 
-`PCR0 ccae579c6b214b7501c823805cdba3b5b00cd7c859920fb02fc4dd4b439acc7179d748fa9d731f7152dd07f20783826d`
+`PCR0 a3d7b9c10fffcbf7f600c9ce6fc94e96cee2e734f9951a0edf104c931f2e7e3fcf25ad9e288077d5190cf5b4cc011bde`
 
 It is the one program `cmd/enclave`, whose SHA-256 is
-`6efccfa04df2716737f38ae2e4dda9e715623d73845809fee9fd2fbf4cc0161f`, built from the commit that fixes the program's mode
-and time before the image is built. With stand-ins for chips it made 25 receipts in one line, counts 1 to 50. It holds
-the hash of NVIDIA's root, and has not met a GPU.
+`60b07d58124980d2863459339cd5824b555234baa9b916f768e6afb00d17a596`. With stand-ins for chips it made 325 receipts in
+one line, counts 1 to 650, with none missing: the measurements and hostile cases of `aws/run.sh`, then 300 short tests
+one after another. `internal/result/testdata/ping3.json` is one of them, with its receipt beside it, and `go test`
+checks the two up to AWS's root certificate. The image holds the hash of NVIDIA's root, and has not met a GPU.
 
-**Rebuilding it.** The same program and the same fingerprint came out of three builds: two from the program built on
-macOS, one from the program built on Ubuntu 24.04.
+**Rebuilding it.** The program built on macOS and the program built on Ubuntu 24.04 were the same, byte for byte, and
+an image built from each had this fingerprint.
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o enclave ./cmd/enclave
@@ -233,7 +234,8 @@ which is why both are set first.
 
 **A test image for the GPU path** was built with the `dblvtest` tag and the root of a stand-in GPU (`cmd/mockgpu`), and
 ran in the same place on the same day: a session, the hand-over of the keys and the rounds, inside the enclave, with
-ten receipts in one line. It has another fingerprint and is not published.
+68 receipts in one line. Every honest test checked, and a host that answered for the GPU or ran another channel got no
+valid round. It has another fingerprint and is not published.
 
 **An image that held its chips' keys** ran in AWS Oregon on 2026-12-23, from commit 591e243, and made 25 receipts, counts
 1 to 50, with the fingerprint

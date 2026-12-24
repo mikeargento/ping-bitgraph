@@ -45,3 +45,34 @@ func TestRealReceipt(t *testing.T) {
 		}
 	}
 }
+
+// anyChipPCR0 is the fingerprint of the image for any chip, which made testdata/ping3.json at AWS on 2026-12-24.
+const anyChipPCR0 = "a3d7b9c10fffcbf7f600c9ce6fc94e96cee2e734f9951a0edf104c931f2e7e3fcf25ad9e288077d5190cf5b4cc011bde"
+
+// A receipt of the format in use, from real hardware: the chip is named by its key alone.
+func TestRealReceiptOfAnyChip(t *testing.T) {
+	read := func(name string) []byte {
+		b, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	file, receipt := read("ping3.json"), read("ping3.json.bitgraph.json")
+	c, err := Check(file, receipt, bitgraph.Rules{PCR0: anyChipPCR0}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Version != Version || c.Target != "" || c.Count != 25 || c.Valid != 5000 || c.FastestNS != 154623 || c.FarthestM != 23194 ||
+		c.Chip != "36c68faf0a323d8f58e5f14faef1f59cfadbdc019b5884806182b06094310585" {
+		t.Errorf("%s, count %d, %d valid, %d ns, %d m, chip %s", c.Version, c.Count, c.Valid, c.FastestNS, c.FarthestM, c.Chip)
+	}
+	// The image that held its chips' keys did not make it, and it is about no other chip.
+	if _, err := Check(file, receipt, bitgraph.Rules{PCR0: realPCR0}, nil); err == nil {
+		t.Error("taken for the earlier image's")
+	}
+	other := bytes.Replace(file, []byte(c.Chip), []byte("388f024efe51fac13c6053d2170248c6f9934fc0101d707a67a56d2c74af11a5"), 1)
+	if _, err := Check(other, receipt, bitgraph.Rules{PCR0: anyChipPCR0}, nil); err == nil || bytes.Equal(other, file) {
+		t.Error("another chip's key was accepted")
+	}
+}
