@@ -23,7 +23,9 @@ echo "== enclave image: one program, with no chip's key in it. It is built and s
 parent 'pkill -x host || true; sleep 0.3'
 for ip in "$SAME" "$OTHER"; do far "$ip" 'pkill -x host || true; sleep 0.3'; done
 scp -q "${OPTS[@]}" bin/linux/host bin/linux/enclave Dockerfile "ec2-user@$PARENT:"
-parent 'docker build -q -t ping-timing . && nitro-cli build-enclave --docker-uri ping-timing:latest --output-file ping.eif' > "$OUT/image.txt"
+# The program's mode and time reach the image, so both are set: with them fixed, every build of the same program gives
+# the same fingerprint.
+parent 'chmod 755 enclave && touch -d @0 enclave && docker build --no-cache -q -t ping-timing . && nitro-cli build-enclave --docker-uri ping-timing:latest --output-file ping.eif' > "$OUT/image.txt"
 PCR0=$(grep -o '"PCR0": *"[0-9a-f]*"' "$OUT/image.txt" | grep -o '[0-9a-f]\{96\}')
 parent 'nitro-cli terminate-enclave --all >/dev/null 2>&1; rm -rf runs; nitro-cli run-enclave --eif-path ping.eif --cpu-count 2 --memory 512 --enclave-cid 16' > "$OUT/enclave.txt"
 

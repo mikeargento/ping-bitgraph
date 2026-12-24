@@ -170,9 +170,36 @@ vsock and the Nitro calls exist only on an enclave host, so `aws/run.sh` is thei
 
 ## Running it on AWS
 
-`aws/stack.yaml` makes three machines in a network of their own. Each deletes itself after four hours. `aws/run.sh`
-builds the image and starts the enclave, and only then has each responder make its key. It runs every measurement and
-the hostile cases, and writes `runs/aws-…/report.md`. Deleting the stack removes everything.
+`aws/stack.yaml` makes four machines in a network of their own: a parent that holds the enclave, two that stand in for
+chips, and an Ubuntu machine for the DBLV experiments' programs. Each deletes itself after four hours. Deleting the stack
+removes everything.
+
+| Script | What it does |
+|---|---|
+| `aws/run.sh` | Builds the image and starts the enclave, and only then has each stand-in make its key. Runs every measurement and the hostile cases with stand-ins, and writes `runs/aws-…/report.md` |
+| `aws/sim.sh` | Builds the DBLV experiments on the Ubuntu machine as their own guide says, runs their own tests, and then `aws/sim-tests.sh`: this code against their mock GPU, their relay with NVIDIA's driver code in it, and their simulated GPU |
+| `aws/gpu.sh` | Times a real GPU on a rented confidential GPU VM. Not yet run on a GPU |
+
+## Timing a real GPU
+
+What it takes, as `aws/gpu.sh` has it. The GPU's side is the DBLV experiments' own: their patched driver, their relay
+program and their runner, on a confidential GPU VM such as the one they rented. The enclave is on a parent in the AWS
+region nearest the GPU.
+
+1. **Prepare**, once: build the experiments' GPU side on the VM for the driver release installed there, and hold
+   NVIDIA's own driver back. Then restart the VM from the provider's console.
+2. **Certificates**, after a restart: the driver runs its own session and logs it, and `host try-capture` reads the
+   GPU's two certificates out of the log and checks them up to the root the enclave is built with. Then restart again.
+3. **Run**, after a restart. In confidential mode a GPU takes only the first driver after a start, and gives up if its
+   session starts a few seconds late, so the order matters:
+   - Relays first. On the parent, two from the enclave's vsock to the GPU VM. On the GPU VM, one to the experiments'
+     relay program for the session, and one to their runner's UDP port for the rounds.
+   - The experiments' relay program, then the patched driver. The moment the driver waits for a session, the enclave
+     is asked for the test: it draws its TOT, runs the session, and hands over the keys but one.
+   - The GPU starts. Its host sets it ready and starts the runner, and the enclave's rounds begin.
+   - The result and its receipt come back from the parent, and `host check` reads them.
+
+Each round crosses the network between the enclave and the GPU, so the distance a receipt shows is at least that far.
 
 ## Images
 
