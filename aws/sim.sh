@@ -14,7 +14,7 @@ sim() { ssh "${OPTS[@]}" "ubuntu@$SIM" "$@"; }
 
 echo "== build the timer's tools for Linux"
 mkdir -p bin/linux "$OUT"
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o bin/linux/ ./cmd/...
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o bin/linux/ ./cmd/...
 sim 'pkill -x host || true'
 scp -q "${OPTS[@]}" bin/linux/host aws/sim-tests.sh "ubuntu@$SIM:"
 

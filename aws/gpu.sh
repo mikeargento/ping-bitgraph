@@ -24,7 +24,7 @@ OPTS=(-i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnow
 verb=${1:?usage: aws/gpu.sh prepare|certificates|run ...}; shift
 gpu() { ssh "${OPTS[@]}" "root@$GPU" "$@"; }
 parent() { ssh "${OPTS[@]}" "ec2-user@$PARENT" "$@"; }
-build_host() { mkdir -p bin/linux; GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o bin/linux/ ./cmd/...; }
+build_host() { mkdir -p bin/linux; GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o bin/linux/ ./cmd/...; }
 
 case "$verb" in
 prepare)
