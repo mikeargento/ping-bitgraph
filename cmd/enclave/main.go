@@ -39,6 +39,9 @@ func main() {
 	check(err)
 	l, err := sock.Listen(addr)
 	check(err)
+	if result.TestBuild {
+		log.Printf("TEST BUILD: this image also trusts a stand-in GPU's root. It is not the published image.")
+	}
 	log.Printf("ready on %s", *control)
 	for {
 		c, err := l.Accept(false)
@@ -52,7 +55,8 @@ func main() {
 
 func serve(c *sock.Conn, l *bitgraph.Line) error {
 	c.SetWait(10 * time.Second)
-	line, err := bufio.NewReaderSize(reader{c}, 1024).ReadSlice('\n')
+	// A request is one line. A GPU's carries three certificates, so it can be a few thousand bytes, and no more than this.
+	line, err := bufio.NewReaderSize(reader{c}, 64<<10).ReadSlice('\n')
 	if err != nil {
 		return err
 	}

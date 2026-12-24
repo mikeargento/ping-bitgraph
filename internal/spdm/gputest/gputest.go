@@ -343,3 +343,25 @@ func (g *GPU) Answer(channel uint32, iv [12]byte, sealed, tag [16]byte) (answerI
 
 // Channel gives a channel's keys as the GPU holds them, for a test that plays a host who somehow got one.
 func (g *GPU) Channel(n uint32) nvkeys.Channel { return g.channels[n] }
+
+// Saved is a stand-in's certificates and key, so that one made by one program can be played by another.
+type Saved struct {
+	Root          []byte
+	Intermediates [][]byte
+	Chain         []byte
+	Key           []byte // the key of its last certificate, as x509.MarshalECPrivateKey gives it
+}
+
+// Save gives what Load needs to play this stand-in again.
+func (g *GPU) Save() Saved {
+	return Saved{Root: g.Profile.Root, Intermediates: g.Profile.Intermediates, Chain: g.Chain, Key: must(x509.MarshalECPrivateKey(g.key))}
+}
+
+// Load plays a saved stand-in.
+func Load(s Saved) (*GPU, error) {
+	key, err := x509.ParseECPrivateKey(s.Key)
+	if err != nil {
+		return nil, err
+	}
+	return &GPU{Profile: spdm.Profile{Root: s.Root, Intermediates: s.Intermediates}, Root: sha256.Sum256(s.Root), Chain: s.Chain, key: key}, nil
+}
