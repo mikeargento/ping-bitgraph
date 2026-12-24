@@ -59,7 +59,7 @@ func serve(c *sock.Conn, l *bitgraph.Line) error {
 	var out result.Answer
 	if req, err := result.ParseRequest(line); err != nil {
 		out.Error = err.Error()
-	} else if out.File, out.Receipt, err = result.Test(l, req); err != nil {
+	} else if out.File, out.Receipt, err = result.Test(l, result.NvidiaRoots, req); err != nil {
 		out.Error = err.Error()
 	}
 	b, err := json.Marshal(out)

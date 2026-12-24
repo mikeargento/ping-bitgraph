@@ -145,7 +145,7 @@ func read(path, pcr0 string, comparisons bool) (*result.Checked, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := result.Check(file, receipt, bitgraph.Rules{})
+	c, err := result.Check(file, receipt, bitgraph.Rules{}, result.NvidiaRoots)
 	if err == nil && pcr0 != "" && c.PCR0 != pcr0 && !(comparisons && c.PCR0 == "") {
 		return nil, fmt.Errorf("made by another image, %q", c.PCR0)
 	}
@@ -173,7 +173,11 @@ func checkCmd(args []string) error {
 	if c.PCR0 != "" {
 		fmt.Printf("             attested by AWS at        %s\n", c.Drawn.Format(clock))
 	}
-	if c.TranscriptOK {
+	if c.GPU != nil && len(c.GPU.Chain) > 0 {
+		fmt.Println("Session      opened with the GPU itself: it signed an exchange that holds 32 bytes made from this TOT")
+		fmt.Printf("             its certificates lead to NVIDIA's root; the host was given every key but channel %d's\n", c.GPU.Channel)
+		fmt.Printf("Stopwatch    %d nonces, all made from this TOT and sealed with the key the host never had\n", c.Rounds)
+	} else if c.TranscriptOK {
 		fmt.Printf("Stopwatch    %d challenges, all made from this TOT and signed for by the chip\n", c.Rounds)
 	}
 	fmt.Printf("             %d valid answers of %d\n", c.Valid, c.Rounds)

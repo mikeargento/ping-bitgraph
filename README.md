@@ -32,6 +32,41 @@ chip is kept by whoever asks, on their own computer, and never reaches the encla
 A key that needs no secret is refused before a count is taken. A few Ed25519 public keys can be answered for by anybody,
 and a receipt about one of them would measure nothing.
 
+## Two kinds of chip
+
+**A stand-in with a key.** An ordinary machine holding an Ed25519 key answers the pings. It shows what the enclave and
+the receipt do, and it is what has run on AWS. It proves nothing about a chip.
+
+**An NVIDIA GPU.** Written and tested against a stand-in GPU made for the tests. It has not yet met NVIDIA's firmware,
+nor DMTF's own responder. The enclave takes the timer's place in the DBLV experiments
+(github.com/Bill-Foster-Illinois/dblv-blackwell), whose GPU side is used as it is:
+
+1. **The session.** The enclave runs NVIDIA's start-up session (SPDM 1.1) with the GPU itself, through a relay in the
+   GPU's host. It checks the GPU's certificates up to NVIDIA's root, whose hash is part of the image, and the GPU's
+   signature over the exchange. The 32 bytes the enclave puts in the exchange are made from the hidden TOT, so the
+   GPU's signature covers them.
+2. **The keys.** From the session's secret the enclave derives NVIDIA's keys as the driver would, and gives the host
+   every key the driver needs but one: the host-to-GPU key of the channel the rounds run on.
+3. **The rounds.** For each round the host names the counter value its channel is at. The enclave seals 16 bytes, made
+   from the TOT, with the key it kept, and times the GPU's answer, which comes back sealed with the channel's other
+   key. The host cannot open a nonce, so it cannot answer one without the GPU.
+
+The result names the GPU by the SHA-256 of its first certificate and holds its certificates, the exchange and its
+signature. With those and the released TOT a reader checks the certificates up to NVIDIA's root again and sees that the
+GPU signed after the TOT was drawn. The rounds rest on the enclave's word, as its attestation carries it.
+
+Blackwell only. The image holds the hash of one root, NVIDIA's "Device Identity CA" (`result.NvidiaRoots`), read from
+the public source of NVIDIA's driver. Go's parser reads that root and all sixteen family and chip certificates in the
+driver's release 620.85.02, and each chain of three checks. A GPU's own two certificates have not been read yet.
+
+| Package | What it is |
+|---|---|
+| `internal/nvkeys` | NVIDIA's key schedule, and the key package |
+| `internal/nvlink` | NVIDIA's framing of each message, and the link to the relay |
+| `internal/spdm` | The session, from the requester's side, on Go's standard library |
+| `internal/nvping` | The timed rounds |
+| `internal/spdm/gputest` | A stand-in GPU and host, for tests only |
+
 ## The parts
 
 | Part | Where it runs | Trusted |
@@ -126,6 +161,10 @@ Nitro hardware with a root certificate of their own (`internal/nsm/nsmtest`), wh
 | A bad request | Turned away before a count is taken |
 | 5,000 rounds | No allocations |
 | A real attestation, then the same one damaged | Accepted, then refused |
+| A GPU not as NVIDIA's driver requires, with other certificates, or signing with another key | No session |
+| A relay that changes any byte of the session | No session, or the GPU's own chain and secret |
+| A host that answers for the GPU, repeats an answer, runs another channel or names an IV twice | No valid round |
+| A GPU's result that names another GPU, another session or another TOT's exchange | Refused |
 
 vsock and the Nitro calls exist only on an enclave host, so `aws/run.sh` is their test.
 

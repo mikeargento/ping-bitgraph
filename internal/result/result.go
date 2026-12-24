@@ -37,6 +37,10 @@ type Request struct {
 	Rounds    int    `json:"rounds"`
 	TimeoutMS int    `json:"timeoutMs"`
 	Spin      bool   `json:"spin"`
+
+	// GPU asks for an NVIDIA GPU to be timed, in place of a stand-in that holds a key. Chip is then empty, or names the
+	// one GPU that may answer, and Dial is where the GPU's host runs the rounds.
+	GPU *GPURequest `json:"gpu,omitempty"`
 }
 
 // ParseRequest reads a request and refuses one that says anything more.
@@ -53,7 +57,7 @@ type Answer struct {
 type Result struct {
 	Version   string `json:"version"`
 	Target    string `json:"target,omitempty"` // only in files of the format before this one
-	Chip      string `json:"chip"`             // the chip's public key, as the request gave it
+	Chip      string `json:"chip"`             // the chip's public key, as the request gave it; for a GPU, the SHA-256 of its first certificate
 	Rounds    int    `json:"rounds"`
 	Valid     int    `json:"validRounds"`
 	FastestNS int64  `json:"fastestNs"` // the quickest valid round; 0 when the test gives no distance
@@ -63,13 +67,15 @@ type Result struct {
 	Mode          string  `json:"mode"` // "spin" or "wait"
 	TimeoutMS     int     `json:"timeoutMs"`
 	ClockSource   string  `json:"clockSource"`
-	SessionID     string  `json:"sessionId"`
+	SessionID     string  `json:"sessionId,omitempty"`
 	Status        string  `json:"status"` // one letter for each round
 	NS            []int64 `json:"ns"`     // one time for each round
 	Late          int     `json:"late"`
-	Transcript    string  `json:"transcript"` // the hash of every challenge, all made from the TOT's random number
-	TranscriptSig string  `json:"transcriptSig"`
-	TranscriptOK  bool    `json:"transcriptOk"`
+	Transcript    string  `json:"transcript,omitempty"` // the hash of every challenge, all made from the TOT's random number
+	TranscriptSig string  `json:"transcriptSig,omitempty"`
+	TranscriptOK  bool    `json:"transcriptOk,omitempty"`
+
+	GPU *GPUResult `json:"gpu,omitempty"` // for an NVIDIA GPU: its certificates and the exchange it signed
 
 	// The stopwatch beside AWS's attested clock: the same stretch of time, read both ways. A slow stopwatch would make
 	// every distance too small. One attestation was made once the TOT was drawn, the other after the last round.
@@ -85,7 +91,8 @@ func doneData(tot [32]byte) []byte  { return append([]byte("done "), tot[:]...) 
 // Farthest is how far light goes in half of ns nanoseconds, in meters, rounded up.
 func Farthest(ns int64) int64 { return (ns*KMPerMS + 999) / 1000 }
 
-// sums is what a file says about its rounds. Unless the chip signed the very challenges it was sent, there is no distance.
+// sums is what a file says about its rounds. For a stand-in, unless it signed the very challenges it was sent, there
+// is no distance. A GPU's rounds each stand alone: an answer that opens to its nonce came from the GPU.
 func (r *Result) sums() (valid int, ns, meters int64) {
 	for i := range r.Status {
 		if r.Status[i] == ping.OK {
@@ -94,7 +101,7 @@ func (r *Result) sums() (valid int, ns, meters int64) {
 			}
 		}
 	}
-	if !r.TranscriptOK {
+	if r.GPU == nil && !r.TranscriptOK {
 		ns = 0
 	}
 	return valid, ns, Farthest(ns)
@@ -102,7 +109,12 @@ func (r *Result) sums() (valid int, ns, meters int64) {
 
 // Test runs one test of one chip and makes one BitGraph of it. A test that fails is bound too, with the reason and no
 // distance, so it cannot be dropped without leaving a gap in the counts.
-func Test(l *bitgraph.Line, req Request) (file []byte, receipt *bitgraph.Receipt, err error) {
+//
+// roots are the NVIDIA roots a GPU's certificates may lead to. The enclave passes the ones it was built with.
+func Test(l *bitgraph.Line, roots [][32]byte, req Request) (file []byte, receipt *bitgraph.Receipt, err error) {
+	if req.GPU != nil {
+		return testGPU(l, roots, req)
+	}
 	// Everything a request can get wrong is refused here, before a TOT is drawn.
 	chip, err := hex.DecodeString(req.Chip)
 	if err != nil {

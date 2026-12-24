@@ -21,8 +21,9 @@ type Checked struct {
 	ClockSpan time.Duration
 }
 
-// Check verifies a file and its receipt, needing nothing else.
-func Check(file, receipt []byte, rules bitgraph.Rules) (*Checked, error) {
+// Check verifies a file and its receipt, needing nothing else. roots are the NVIDIA roots a GPU's certificates may
+// lead to: NvidiaRoots, for any reader but a test.
+func Check(file, receipt []byte, rules bitgraph.Rules, roots [][32]byte) (*Checked, error) {
 	b, err := bitgraph.Check(receipt, file, rules)
 	if err != nil {
 		return nil, err
@@ -41,7 +42,11 @@ func Check(file, receipt []byte, rules bitgraph.Rules) (*Checked, error) {
 	if valid, ns, meters := r.sums(); r.Valid != valid || r.FastestNS != ns || r.FarthestM != meters {
 		return nil, errors.New("the time given is not the fastest round's")
 	}
-	if r.TranscriptOK {
+	if r.GPU != nil {
+		if err := r.checkGPU(c, roots); err != nil {
+			return nil, err
+		}
+	} else if r.TranscriptOK {
 		id, ok1 := hex32(r.SessionID)
 		chip, ok2 := hex32(r.Chip)
 		sum, _ := hex.DecodeString(r.Transcript)

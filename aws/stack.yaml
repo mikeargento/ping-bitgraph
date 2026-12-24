@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Ping timing experiment. Three small machines in a network of their own. They touch nothing else in the account.
+  Ping timing experiment. Four small machines in a network of their own. They touch nothing else in the account.
   Each one shuts down and is deleted after four hours, whatever happens. Deleting the stack removes the rest.
 
 Parameters:
@@ -8,6 +8,8 @@ Parameters:
   SshFrom: {Type: String, Description: "The one address allowed to log in, such as 203.0.113.7/32", AllowedPattern: '^\d+\.\d+\.\d+\.\d+/32$'}
   Image: {Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}
   ParentType: {Type: String, Default: c6i.xlarge}
+  SimImage: {Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id}
+  SimType: {Type: String, Default: c6i.xlarge}
   ResponderType: {Type: String, Default: c6i.large}
   Minutes: {Type: Number, Default: 240, MaxValue: 480, Description: Every machine deletes itself after this long}
 
@@ -99,8 +101,22 @@ Resources:
       SecurityGroupIds: [!Ref ResponderGroup]
       Tags: [{Key: Name, Value: ping-timing other zone}]
       UserData: {Fn::Base64: !Sub "#!/bin/bash\nshutdown -h +${Minutes}\n"}
+  # An Ubuntu machine for the DBLV experiments' mock GPU and simulator (aws/sim.sh). It holds no enclave.
+  Sim:
+    Type: AWS::EC2::Instance
+    DependsOn: Out
+    Properties:
+      ImageId: !Ref SimImage
+      InstanceType: !Ref SimType
+      KeyName: !Ref Key
+      InstanceInitiatedShutdownBehavior: terminate
+      BlockDeviceMappings: [{DeviceName: /dev/sda1, Ebs: {VolumeSize: 30, VolumeType: gp3, DeleteOnTermination: true}}]
+      NetworkInterfaces: [{DeviceIndex: "0", SubnetId: !Ref SubnetA, AssociatePublicIpAddress: true, GroupSet: [!Ref ParentGroup]}]
+      Tags: [{Key: Name, Value: ping-timing simulator}]
+      UserData: {Fn::Base64: !Sub "#!/bin/bash\nshutdown -h +${Minutes}\n"}
 
 Outputs:
+  SimAddress: {Value: !GetAtt Sim.PublicIp}
   ParentAddress: {Value: !GetAtt Parent.PublicIp}
   SameZoneAddress: {Value: !GetAtt SameZone.PrivateIp}
   OtherZoneAddress: {Value: !GetAtt OtherZone.PrivateIp}

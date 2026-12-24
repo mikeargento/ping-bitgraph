@@ -81,7 +81,7 @@ func marshal(t *testing.T, v any) []byte {
 
 func (b *bench) test(t *testing.T, cfg map[string]chip, name string) (file, receipt []byte) {
 	t.Helper()
-	file, r, err := Test(b.line, Request{Chip: cfg[name].Key, Dial: cfg[name].Dial, Rounds: 200, TimeoutMS: 1000})
+	file, r, err := Test(b.line, nil, Request{Chip: cfg[name].Key, Dial: cfg[name].Dial, Rounds: 200, TimeoutMS: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func (b *bench) test(t *testing.T, cfg map[string]chip, name string) (file, rece
 
 func (b *bench) must(t *testing.T, file, receipt []byte) *Checked {
 	t.Helper()
-	c, err := Check(file, receipt, b.rules)
+	c, err := Check(file, receipt, b.rules, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestBadRequestTakesNoCount(t *testing.T) {
 	} {
 		q := good
 		edit(&q)
-		if _, r, err := Test(b.line, q); err == nil || r != nil {
+		if _, r, err := Test(b.line, nil, q); err == nil || r != nil {
 			t.Errorf("%s: got a receipt", name)
 		}
 	}
@@ -195,12 +195,12 @@ func TestChangedFileIsRefused(t *testing.T) {
 		"one space more": {`{"version"`, `{ "version"`},
 	} {
 		s := strings.Replace(string(file), x[0], x[1], 1)
-		if _, err := Check([]byte(s), receipt, b.rules); s == string(file) || err == nil || !strings.Contains(err.Error(), "another file") {
+		if _, err := Check([]byte(s), receipt, b.rules, nil); s == string(file) || err == nil || !strings.Contains(err.Error(), "another file") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	for _, x := range [][2][]byte{{file, otherReceipt}, {otherFile, receipt}} {
-		if _, err := Check(x[0], x[1], b.rules); err == nil {
+		if _, err := Check(x[0], x[1], b.rules, nil); err == nil {
 			t.Error("two tests were mixed")
 		}
 	}
@@ -240,6 +240,7 @@ func TestBoundNonsenseIsRefused(t *testing.T) {
 			r.AttestDrawnB64, _ = h.Attest(drawnData(h.Hash))
 		}},
 		{"a slow stopwatch", "ran slow", func(r *Result, _ bitgraph.Hidden) { r.ClockCheckNS -= 60_000_000 }},
+		{"a distance the chip never signed for", "not the fastest", func(r *Result, _ bitgraph.Hidden) { r.TranscriptOK = false }},
 		{"a name for the chip", "not a ping result", func(r *Result, _ bitgraph.Hidden) { r.Target = "chip" }},
 		{"the format before, with no name", "not a ping result", func(r *Result, _ bitgraph.Hidden) { r.Version = versionNamed }},
 		{"a format not known", "not a ping result", func(r *Result, _ bitgraph.Hidden) { r.Version = "bitgraph-ping/4" }},
@@ -264,7 +265,7 @@ func TestBoundNonsenseIsRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = Check(file, marshal(t, receipt), b.rules)
+			_, err = Check(file, marshal(t, receipt), b.rules, nil)
 			if (k.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), k.want)) {
 				t.Fatalf("got %v, want %q", err, k.want)
 			}

@@ -22,7 +22,7 @@ func TestRealReceipt(t *testing.T) {
 	}
 	file, receipt := read("ping.json"), read("ping.json.bitgraph.json")
 	rules := bitgraph.Rules{PCR0: realPCR0}
-	c, err := Check(file, receipt, rules)
+	c, err := Check(file, receipt, rules, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestRealReceipt(t *testing.T) {
 		file, receipt []byte
 		rules         bitgraph.Rules
 	}{"closer": {closer, receipt, rules}, "another count": {file, moved, rules}, "another image": {file, receipt, other}} {
-		if _, err := Check(x.file, x.receipt, x.rules); err == nil {
+		if _, err := Check(x.file, x.receipt, x.rules, nil); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}

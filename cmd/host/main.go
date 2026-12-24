@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"pingtiming/internal/bitgraph"
+	"pingtiming/internal/nvping"
 	"pingtiming/internal/ping"
 	"pingtiming/internal/relay"
 	"pingtiming/internal/result"
@@ -26,12 +27,17 @@ import (
 const usage = `host keygen    -out FILE                          make a responder's long-term key; prints the public half
 host responder -listen ADDR -key FILE [-spin]
 host relay     -listen ADDR -dial ADDR [-spin] [-delay 2ms] [-cheat challenge|answer|replay|early]
+host relay     -listen ADDR -udp IP:PORT         carry a GPU's timed rounds to its host's runner, as datagrams
 host run       -control ADDR CHIP                ask the enclave to test a chip; writes a result and its receipt
 host baseline  CHIP                              the same measurement from here, with no enclave
 host check     [-pcr0 HEX] [-chip KEY] RESULT.json   check one result with its receipt and say what they show
 host report    [-pcr0 HEX] RESULT.json ...
+host try-session, host try-rounds                TEST ONLY: the timer's code against the DBLV experiments' mock GPU
 CHIP is -chip KEY -dial ADDR, or -chips FILE -target NAME for a chip listed in a file kept here:
 {"NAME": {"key": "KEY", "dial": "ADDR"}}. The enclave is sent the key and the address, never the name.
+For an NVIDIA GPU, CHIP is -gpu FOLDER -session ADDR -dial ADDR [-channel N] [-chip HASH]: the folder holds NVIDIA's
+l1.der, l2.der and l3.der for the GPU's family, the session address is the relay in the GPU's host, and the dial
+address is where its rounds are run. -chip then names the one GPU that may answer.
 A result's receipt sits beside it as RESULT.json.bitgraph.json. A report names each test by the folder it is in, and each
 chip by the name in its file's name. Addresses are tcp:IP:PORT or vsock:CID:PORT.`
 
@@ -42,6 +48,7 @@ func main() {
 	}
 	commands := map[string]func([]string) error{
 		"keygen": keygen, "responder": responder, "relay": relayCmd, "run": run, "baseline": baseline, "report": report, "check": checkCmd,
+		"try-session": trySession, "try-rounds": tryRounds,
 	}
 	f, ok := commands[os.Args[1]]
 	if !ok {
@@ -112,7 +119,25 @@ func relayCmd(args []string) error {
 	fs := flag.NewFlagSet("relay", flag.ExitOnError)
 	at, dial := fs.String("listen", "", ""), fs.String("dial", "", "")
 	spin, delay, cheat := fs.Bool("spin", false, ""), fs.Duration("delay", 0, ""), fs.String("cheat", "", "")
+	udp := fs.String("udp", "", "a GPU host's runner, for the timed rounds")
 	fs.Parse(args)
+	if *udp != "" {
+		l, err := listen(*at)
+		if err != nil {
+			return err
+		}
+		log.Printf("relay %s to udp %s", *at, *udp)
+		for {
+			near, err := l.Accept(false)
+			if err != nil {
+				return err
+			}
+			if err := relay.Datagrams(near, *udp, nvping.MessageSize); err != nil {
+				log.Print(err)
+			}
+			near.Close()
+		}
+	}
 	if err := relay.CheckCheat(*cheat); err != nil {
 		return err
 	}
@@ -147,6 +172,8 @@ func relayCmd(args []string) error {
 type runFlags struct {
 	*flag.FlagSet
 	req           result.Request
+	gpu, session  *string
+	channel       *uint
 	chips, target *string
 	n             *int
 	out           *string
@@ -156,6 +183,9 @@ func newRunFlags(name, chips string) *runFlags {
 	f := &runFlags{FlagSet: flag.NewFlagSet(name, flag.ExitOnError)}
 	f.StringVar(&f.req.Chip, "chip", "", "the chip's public key, in hex")
 	f.StringVar(&f.req.Dial, "dial", "", "where to reach it")
+	f.gpu = f.String("gpu", "", "for an NVIDIA GPU: the folder of its family's certificates")
+	f.session = f.String("session", "", "for an NVIDIA GPU: the relay in its host")
+	f.channel = f.Uint("channel", 8, "for an NVIDIA GPU: the channel whose key the host is not given")
 	f.chips = f.String("chips", chips, "a list of chips kept on this computer")
 	f.target = f.String("target", "", "a chip's name in that list")
 	f.IntVar(&f.req.Rounds, "rounds", 5000, "")
@@ -171,6 +201,22 @@ func receiptPath(path string) string { return path + ".bitgraph.json" }
 
 // chip fills in the request's key and address from the list, when the chip was given by name.
 func (f *runFlags) chip() error {
+	if *f.gpu != "" {
+		g := &result.GPURequest{Session: *f.session, Channel: uint32(*f.channel)}
+		for i, name := range []string{"l1.der", "l2.der", "l3.der"} {
+			der, err := os.ReadFile(filepath.Join(*f.gpu, name))
+			if err != nil {
+				return err
+			}
+			if i == 0 {
+				g.Root = der
+			} else {
+				g.Intermediates = append(g.Intermediates, der)
+			}
+		}
+		f.req.GPU, *f.target = g, "gpu"
+		return nil
+	}
 	if *f.target == "" {
 		if len(f.req.Chip) < 8 {
 			return errors.New("which chip? -chip KEY -dial ADDR, or -chips FILE -target NAME")
@@ -273,5 +319,7 @@ func baseline(args []string) error {
 	if err != nil {
 		return err
 	}
-	return f.sessions(func(req result.Request) ([]byte, *bitgraph.Receipt, error) { return result.Test(line, req) })
+	return f.sessions(func(req result.Request) ([]byte, *bitgraph.Receipt, error) {
+		return result.Test(line, result.NvidiaRoots, req)
+	})
 }
