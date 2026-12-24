@@ -3,17 +3,20 @@ package main
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"pingtiming/internal/nvkeys"
 	"pingtiming/internal/nvlink"
 	"pingtiming/internal/nvping"
 	"pingtiming/internal/ping"
+	"pingtiming/internal/result"
 	"pingtiming/internal/sock"
 	"pingtiming/internal/spdm"
 )
@@ -180,4 +183,76 @@ func tryRounds(args []string) error {
 	}
 	fmt.Println("PASS")
 	return nil
+}
+
+// tryCapture reads a session the driver ran itself and logged (spdm-relay's capture file: "> SIZE HEX" for a frame to
+// the GPU, "< SIZE HEX" for its answer), puts the GPU's certificate chain back together from the answers, and checks
+// it as the enclave would, against the roots the enclave is built with.
+func tryCapture(args []string) error {
+	fs := flag.NewFlagSet("try-capture", flag.ExitOnError)
+	gpu := fs.String("gpu", "", "the profile folder: l1.der, l2.der, l3.der")
+	fs.Parse(args)
+	if fs.NArg() != 1 || *gpu == "" {
+		return errors.New("host try-capture -gpu FOLDER CAPTURE.txt")
+	}
+	var profile spdm.Profile
+	for i, name := range []string{"l1.der", "l2.der", "l3.der"} {
+		der, err := os.ReadFile(filepath.Join(*gpu, name))
+		if err != nil {
+			return err
+		}
+		if i == 0 {
+			profile.Root = der
+		} else {
+			profile.Intermediates = append(profile.Intermediates, der)
+		}
+	}
+	text, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	chain, frames, err := chainFromCapture(string(text))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("the capture holds %d frames; the GPU's certificate chain is %d bytes\n", frames, len(chain))
+	certs, err := spdm.CheckChain(chain, profile, result.NvidiaRoots, time.Now())
+	if err != nil {
+		fmt.Println("FAIL:", err)
+		return errors.New("FAIL")
+	}
+	for i, c := range certs {
+		fmt.Printf("  the GPU's certificate %d: %q, %d bytes, may sign certificates: %v\n", i+1, c.Subject.CommonName, len(c.Raw), c.IsCA)
+	}
+	first := sha256.Sum256(certs[0].Raw)
+	fmt.Printf("they lead to NVIDIA's root through the profile's two. The GPU's name in a result would be %x\nPASS\n", first)
+	return nil
+}
+
+// chainFromCapture joins the certificate blocks of a captured session.
+func chainFromCapture(text string) (chain []byte, frames int, err error) {
+	for _, line := range strings.Split(text, "\n") {
+		parts := strings.Fields(line)
+		if len(parts) != 3 || (parts[0] != "<" && parts[0] != ">") {
+			continue
+		}
+		frame, err := hex.DecodeString(parts[2])
+		if err != nil {
+			return nil, 0, fmt.Errorf("the capture has a line that is not hex")
+		}
+		frames++
+		kind, msg, err := nvlink.Open(frame)
+		if parts[0] != "<" || err != nil || kind != nvlink.Plain || len(msg) < 8 || msg[1] != 0x02 {
+			continue // not a CERTIFICATE answer
+		}
+		portion := int(msg[4]) | int(msg[5])<<8
+		if len(msg) < 8+portion {
+			return nil, 0, errors.New("a certificate block is cut short")
+		}
+		chain = append(chain, msg[8:8+portion]...)
+	}
+	if len(chain) == 0 {
+		return nil, 0, errors.New("the capture holds no certificates")
+	}
+	return chain, frames, nil
 }

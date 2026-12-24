@@ -63,8 +63,8 @@ type GPUResult struct {
 var framer = spdm.Framer{Frame: nvlink.Frame, Open: nvlink.Open}
 
 const (
-	sessionPatience = 10 * time.Second // for each answer of the start-up session
-	startPatience   = 60 * time.Second // for the GPU to start and its host's runner to come up, once it has its keys
+	sessionPatience = 10 * time.Second  // for each answer of the start-up session
+	startPatience   = 180 * time.Second // for the GPU to start and its host's runner to come up, once it has its keys
 	roundGap        = 100 * time.Microsecond
 	maxCert         = 8192
 )

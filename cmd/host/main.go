@@ -33,6 +33,7 @@ host baseline  CHIP                              the same measurement from here,
 host check     [-pcr0 HEX] [-chip KEY] RESULT.json   check one result with its receipt and say what they show
 host report    [-pcr0 HEX] RESULT.json ...
 host try-session, host try-rounds                TEST ONLY: the timer's code against the DBLV experiments' mock GPU
+host try-capture -gpu FOLDER CAPTURE.txt         reads a GPU's certificates out of a session its driver logged, and checks them
 CHIP is -chip KEY -dial ADDR, or -chips FILE -target NAME for a chip listed in a file kept here:
 {"NAME": {"key": "KEY", "dial": "ADDR"}}. The enclave is sent the key and the address, never the name.
 For an NVIDIA GPU, CHIP is -gpu FOLDER -session ADDR -dial ADDR [-channel N] [-chip HASH]: the folder holds NVIDIA's
@@ -48,7 +49,7 @@ func main() {
 	}
 	commands := map[string]func([]string) error{
 		"keygen": keygen, "responder": responder, "relay": relayCmd, "run": run, "baseline": baseline, "report": report, "check": checkCmd,
-		"try-session": trySession, "try-rounds": tryRounds,
+		"try-session": trySession, "try-rounds": tryRounds, "try-capture": tryCapture,
 	}
 	f, ok := commands[os.Args[1]]
 	if !ok {
@@ -126,13 +127,17 @@ func relayCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		log.Printf("relay %s to udp %s", *at, *udp)
+		peer, err := sock.Parse("tcp:" + *udp)
+		if err != nil {
+			return err
+		}
+		log.Printf("relay %s to udp %s, spin %v", *at, *udp, *spin)
 		for {
-			near, err := l.Accept(false)
+			near, err := l.Accept(*spin)
 			if err != nil {
 				return err
 			}
-			if err := relay.Datagrams(near, *udp, nvping.MessageSize); err != nil {
+			if err := relay.Datagrams(near, peer, nvping.MessageSize, *spin); err != nil {
 				log.Print(err)
 			}
 			near.Close()

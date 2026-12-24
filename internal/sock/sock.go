@@ -67,7 +67,23 @@ func Parse(s string) (Addr, error) {
 	return Addr{}, fmt.Errorf("address %q: unknown network", s)
 }
 
-// Conn is one connected stream.
+// DialUDP makes a UDP socket whose every datagram goes to a and comes from it. A read returns one whole datagram.
+func DialUDP(a Addr, spin bool) (*Conn, error) {
+	if a.Vsock {
+		return nil, errors.New("UDP goes to an IPv4 address")
+	}
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Connect(fd, &syscall.SockaddrInet4{Port: int(a.Port), Addr: a.IP}); err != nil {
+		syscall.Close(fd)
+		return nil, err
+	}
+	return newConn(fd, spin, false)
+}
+
+// Conn is one connected stream, or one UDP socket from DialUDP.
 type Conn struct {
 	fd   int
 	spin bool

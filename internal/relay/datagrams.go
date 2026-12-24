@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"net"
 	"time"
 
 	"pingtiming/internal/sock"
@@ -11,29 +10,59 @@ import (
 // stream goes out as one datagram, and each datagram of that size that comes back goes into the stream. It is how
 // the enclave, which has only a stream to its parent, reaches a GPU host's runner that speaks UDP.
 //
-// Like every relay here it is untrusted and holds no key. It returns when the stream ends.
-func Datagrams(near *sock.Conn, peer string, size int) error {
-	conn, err := net.Dial("udp4", peer)
+// With spin, one thread watches both sides and never sleeps, as Carry does. Like every relay here it is untrusted and
+// holds no key. It returns when the stream ends.
+func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool) error {
+	far, err := sock.DialUDP(peer, spin)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer far.Close()
+	out, in := make([]byte, size), make([]byte, 65536)
+	if spin {
+		have := 0
+		for {
+			n, err := near.ReadSome(out[have:])
+			if err != nil {
+				return ended(err)
+			}
+			if have += n; have == size {
+				if err := far.Write(out); err != nil {
+					return err
+				}
+				have = 0
+			}
+			if n, err = far.ReadSome(in); err != nil {
+				return err
+			}
+			if n == size {
+				if err := near.Write(in[:n]); err != nil {
+					return ended(err)
+				}
+			}
+		}
+	}
 	if err := near.SetWait(100 * time.Millisecond); err != nil {
 		return err
 	}
+	if err := far.SetWait(100 * time.Millisecond); err != nil {
+		return err
+	}
+	done := make(chan struct{})
 	go func() {
-		in := make([]byte, 65536)
 		for {
-			n, err := conn.Read(in)
-			if err != nil {
-				return // the stream's end closed the socket
+			select {
+			case <-done:
+				return
+			default:
 			}
-			if n == size && near.Write(in[:n]) != nil {
+			n, err := far.ReadSome(in)
+			if err != nil || (n == size && near.Write(in[:n]) != nil) {
 				return
 			}
 		}
 	}()
-	out := make([]byte, size)
+	defer close(done)
 	for {
 		have := 0
 		for have < size {
@@ -42,7 +71,7 @@ func Datagrams(near *sock.Conn, peer string, size int) error {
 				return ended(err)
 			}
 		}
-		if _, err := conn.Write(out); err != nil {
+		if err := far.Write(out); err != nil {
 			return err
 		}
 	}

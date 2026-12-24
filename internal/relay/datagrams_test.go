@@ -11,6 +11,11 @@ import (
 
 // Messages cross from the stream to UDP and back whole, one datagram each, and a datagram of another size is dropped.
 func TestDatagrams(t *testing.T) {
+	t.Run("wait", func(t *testing.T) { datagrams(t, false) })
+	t.Run("spin", func(t *testing.T) { datagrams(t, true) })
+}
+
+func datagrams(t *testing.T, spin bool) {
 	const size = 112
 	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -38,8 +43,9 @@ func TestDatagrams(t *testing.T) {
 	}
 	defer l.Close()
 	go func() {
-		if near, err := l.Accept(false); err == nil {
-			Datagrams(near, udp.LocalAddr().String(), size)
+		if near, err := l.Accept(spin); err == nil {
+			peer := sock.Addr{IP: [4]byte{127, 0, 0, 1}, Port: uint32(udp.LocalAddr().(*net.UDPAddr).Port)}
+			Datagrams(near, peer, size, spin)
 			near.Close()
 		}
 	}()
