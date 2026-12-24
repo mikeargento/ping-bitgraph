@@ -32,7 +32,7 @@ func Check(file, receipt []byte, rules bitgraph.Rules) (*Checked, error) {
 	if err := strict(file, r); err != nil {
 		return nil, err
 	}
-	if r.Version != Version {
+	if r.Version != Version && r.Version != versionNamed || (r.Version == Version) != (r.Target == "") {
 		return nil, errors.New("not a ping result")
 	}
 	if len(r.NS) != len(r.Status) || (len(r.NS) != 0 && len(r.NS) != r.Rounds) || r.Rounds < 1 || r.Rounds > ping.MaxRounds {

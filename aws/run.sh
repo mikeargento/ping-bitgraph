@@ -18,12 +18,17 @@ mkdir -p bin/linux "$OUT"
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o bin/linux/ ./cmd/...
 parent 'for i in $(seq 50); do [ -e ready ] && exit 0; sleep 1; done; echo "the parent is still installing; run this again"; exit 1'
 
-echo "== responders: each makes its own long-term key, which never leaves it"
+echo "== enclave image: one program, with no chip's key in it. It is built and started before any chip below has a key"
 # A program that is running cannot be written over, so what an earlier run left behind is stopped first.
 parent 'pkill -x host || true; sleep 0.3'
 for ip in "$SAME" "$OTHER"; do far "$ip" 'pkill -x host || true; sleep 0.3'; done
 scp -q "${OPTS[@]}" bin/linux/host bin/linux/enclave Dockerfile "ec2-user@$PARENT:"
-start='[ -e responder.key ] || ./host keygen -out responder.key > responder.pub; cat responder.pub'
+parent 'docker build -q -t ping-timing . && nitro-cli build-enclave --docker-uri ping-timing:latest --output-file ping.eif' > "$OUT/image.txt"
+PCR0=$(grep -o '"PCR0": *"[0-9a-f]*"' "$OUT/image.txt" | grep -o '[0-9a-f]\{96\}')
+parent 'nitro-cli terminate-enclave --all >/dev/null 2>&1; rm -rf runs; nitro-cli run-enclave --eif-path ping.eif --cpu-count 2 --memory 512 --enclave-cid 16' > "$OUT/enclave.txt"
+
+echo "== responders: each makes a new long-term key, which never leaves it"
+start='rm -f responder.key; ./host keygen -out responder.key > responder.pub; cat responder.pub'
 for ip in "$SAME" "$OTHER"; do scp -q "${OPTS[@]}" -o ProxyCommand="$JUMP" bin/linux/host "ec2-user@$ip:"; done
 KP=$(parent "$start") KS=$(far "$SAME" "$start") KO=$(far "$OTHER" "$start")
 
@@ -32,21 +37,18 @@ if [ -n "$CHIP" ]; then
   # Its system disk is read-only, so find somewhere that takes a file and lets it run.
   DIR=$(chip 'for d in "$HOME" /var/lib /home /mnt/* /data /user-data /var/tmp /tmp /run /dev/shm; do t="$d/ping-timing"; mkdir -p "$t" 2>/dev/null || continue; printf "#!/bin/sh\nexit 0\n" > "$t/x" 2>/dev/null && chmod +x "$t/x" && "$t/x" 2>/dev/null && echo "$t" && exit 0; done; echo "nowhere to run" >&2; exit 1')
   chip "pkill -x host; rm -f $DIR/host; cat > $DIR/host && chmod +x $DIR/host" < bin/linux/host
-  KC=$(chip "cd $DIR && { [ -e responder.key ] || ./host keygen -out responder.key > responder.pub; cat responder.pub; }")
+  KC=$(chip "cd $DIR && $start")
 fi
 
-echo "== enclave image, with every key pinned in it"
+echo "== the chips: two lists kept on the parent, one through the relays and one direct"
 target() { printf '"%s":{"key":"%s","dial":"%s"}' "$@"; }
 config() {
   printf '{%s,%s,%s' "$(target parent "$KP" "$1")" "$(target same-zone "$KS" "$2")" "$(target other-zone "$KO" "$3")"
   [ -z "$CHIP" ] || printf ',%s' "$(target confidential-vm "$KC" "$4")"
   printf '}\n'
 }
-config vsock:3:7100 vsock:3:7101 vsock:3:7102 vsock:3:7103 | parent 'cat > config.json'
+config vsock:3:7100 vsock:3:7101 vsock:3:7102 vsock:3:7103 | parent 'cat > chips.json'
 config tcp:127.0.0.1:7001 "tcp:$SAME:7001" "tcp:$OTHER:7001" "tcp:${CHIP#*@}:7001" | parent 'cat > direct.json'
-parent 'docker build -q -t ping-timing . && nitro-cli build-enclave --docker-uri ping-timing:latest --output-file ping.eif' > "$OUT/image.txt"
-PCR0=$(grep -o '"PCR0": *"[0-9a-f]*"' "$OUT/image.txt" | grep -o '[0-9a-f]\{96\}')
-parent 'nitro-cli terminate-enclave --all >/dev/null 2>&1; rm -rf runs; nitro-cli run-enclave --eif-path ping.eif --cpu-count 2 --memory 512 --enclave-cid 16' > "$OUT/enclave.txt"
 
 # mode FLAGS FAR_FLAGS: restart everything outside the enclave, spinning or waiting, honest or not.
 bg() { echo "nohup ./host $* < /dev/null > /dev/null 2>&1 &"; }
@@ -61,7 +63,7 @@ for spin in "" "-spin"; do
   echo "== four paths, ${spin:-waiting}"
   mode "$spin" "$spin"
   for t in parent $FAR; do parent "./host run -out runs/paths -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
-  for t in $FAR; do parent "./host baseline -out runs/paths -config direct.json -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
+  for t in $FAR; do parent "./host baseline -out runs/paths -chips direct.json -target $t -rounds $ROUNDS -n $SESSIONS $spin"; done
 done
 for d in 1ms 5ms; do
   echo "== the relay holds answers back $d"
@@ -82,4 +84,4 @@ echo "== results"
 scp -q -r "${OPTS[@]}" "ec2-user@$PARENT:runs" "$OUT/results"
 go run ./cmd/host report -pcr0 "$PCR0" "$OUT"/results/*/*.json | tee "$OUT/report.md"
 echo "== one BitGraph"
-go run ./cmd/host check -pcr0 "$PCR0" "$(ls "$OUT"/results/paths/run-same-zone-*[0-9].json | head -1)"
+go run ./cmd/host check -pcr0 "$PCR0" -chip "$KS" "$(ls "$OUT"/results/paths/run-same-zone-*[0-9].json | head -1)"

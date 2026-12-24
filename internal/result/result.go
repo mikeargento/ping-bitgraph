@@ -4,11 +4,9 @@ package result
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -18,38 +16,12 @@ import (
 	"pingtiming/internal/sock"
 )
 
-// Version names the file's format.
-const Version = "bitgraph-ping/2"
-
-// Target is one chip: the key it must prove, and where to reach it. The key is what counts. The address is only a hint,
-// since whatever sits on the way is untrusted.
-type Target struct {
-	Key  string `json:"key"`
-	Dial string `json:"dial"`
-}
-
-// Config is the list of targets. In the enclave it is part of the measured image.
-type Config map[string]Target
-
-func LoadConfig(path string) (Config, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var c Config
-	if err := strict(b, &c); err != nil {
-		return nil, err
-	}
-	for name, t := range c {
-		if k, err := hex.DecodeString(t.Key); err != nil || len(k) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("target %s: bad key", name)
-		}
-		if _, err := sock.Parse(t.Dial); err != nil {
-			return nil, fmt.Errorf("target %s: %w", name, err)
-		}
-	}
-	return c, nil
-}
+// Version names the file's format. Files of the format before it are still read: those name their chip by a word as
+// well as by its key, and came from an image that held its chips' keys inside it.
+const (
+	Version      = "bitgraph-ping/3"
+	versionNamed = "bitgraph-ping/2"
+)
 
 func strict(b []byte, into any) error {
 	d := json.NewDecoder(bytes.NewReader(b))
@@ -57,13 +29,18 @@ func strict(b []byte, into any) error {
 	return d.Decode(into)
 }
 
-// Request asks for one test. It names the chip.
+// Request asks for one test of one chip. The chip is its key: whoever holds the secret half is what gets timed. The
+// address is only where to knock, since whatever sits on the way is untrusted, and it is not written down.
 type Request struct {
-	Target    string `json:"target"`
+	Chip      string `json:"chip"` // the chip's Ed25519 public key, in hex
+	Dial      string `json:"dial"` // tcp:IP:PORT or vsock:CID:PORT
 	Rounds    int    `json:"rounds"`
 	TimeoutMS int    `json:"timeoutMs"`
 	Spin      bool   `json:"spin"`
 }
+
+// ParseRequest reads a request and refuses one that says anything more.
+func ParseRequest(b []byte) (req Request, err error) { return req, strict(b, &req) }
 
 // Answer is what the enclave hands back: a file and its BitGraph, or why there is none.
 type Answer struct {
@@ -75,8 +52,8 @@ type Answer struct {
 // Result is the file: which chip, how far away it can be at most, and every round as it happened, failures included.
 type Result struct {
 	Version   string `json:"version"`
-	Target    string `json:"target"`
-	Chip      string `json:"chip"` // the chip's public key
+	Target    string `json:"target,omitempty"` // only in files of the format before this one
+	Chip      string `json:"chip"`             // the chip's public key, as the request gave it
 	Rounds    int    `json:"rounds"`
 	Valid     int    `json:"validRounds"`
 	FastestNS int64  `json:"fastestNs"` // the quickest valid round; 0 when the test gives no distance
@@ -125,17 +102,16 @@ func (r *Result) sums() (valid int, ns, meters int64) {
 
 // Test runs one test of one chip and makes one BitGraph of it. A test that fails is bound too, with the reason and no
 // distance, so it cannot be dropped without leaving a gap in the counts.
-func Test(l *bitgraph.Line, cfg Config, req Request) (file []byte, receipt *bitgraph.Receipt, err error) {
+func Test(l *bitgraph.Line, req Request) (file []byte, receipt *bitgraph.Receipt, err error) {
 	// Everything a request can get wrong is refused here, before a TOT is drawn.
-	target, ok := cfg[req.Target]
-	if !ok {
-		return nil, nil, fmt.Errorf("no target named %q", req.Target)
-	}
-	addr, err := sock.Parse(target.Dial)
+	chip, err := hex.DecodeString(req.Chip)
 	if err != nil {
+		return nil, nil, errors.New("the chip's key must be in hex")
+	}
+	if err := ping.CheckKey(chip); err != nil {
 		return nil, nil, err
 	}
-	pinned, err := hex.DecodeString(target.Key)
+	addr, err := sock.Parse(req.Dial)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -145,7 +121,7 @@ func Test(l *bitgraph.Line, cfg Config, req Request) (file []byte, receipt *bitg
 
 	return l.Make(func(tot bitgraph.Hidden) ([]byte, error) {
 		r := Result{
-			Version: Version, Target: req.Target, Chip: target.Key, Rounds: req.Rounds,
+			Version: Version, Chip: hex.EncodeToString(chip), Rounds: req.Rounds,
 			Mode: "wait", TimeoutMS: req.TimeoutMS, ClockSource: clockSource(), NS: []int64{},
 		}
 		if req.Spin {
@@ -156,7 +132,7 @@ func Test(l *bitgraph.Line, cfg Config, req Request) (file []byte, receipt *bitg
 			return nil, err
 		}
 		start := sock.Now()
-		r.Problem = r.measure(addr, pinned, tot.Nonce, req)
+		r.Problem = r.measure(addr, chip, tot.Nonce, req)
 		if r.AttestDoneB64, err = tot.Attest(doneData(tot.Hash)); err != nil {
 			return nil, err
 		}

@@ -6,18 +6,32 @@ W=$(mktemp -d) PIDS=()
 trap 'kill "${PIDS[@]}" 2>/dev/null; wait 2>/dev/null; rm -rf "$W"' EXIT
 go build -o "$W/" ./cmd/...
 K=$("$W/host" keygen -out "$W/k")
-echo "{\"same-zone\":{\"key\":\"$K\",\"dial\":\"tcp:127.0.0.1:17101\"}}" > "$W/config.json"
+echo "{\"same-zone\":{\"key\":\"$K\",\"dial\":\"tcp:127.0.0.1:17101\"}}" > "$W/chips.json"
 echo "{\"same-zone\":{\"key\":\"$K\",\"dial\":\"tcp:127.0.0.1:17001\"}}" > "$W/direct.json"
 up() { "$W/$@" 2>> "$W/log" & PIDS+=($!); }
 up host responder -listen tcp:127.0.0.1:17001 -key "$W/k"
 up host relay -listen tcp:127.0.0.1:17101 -dial tcp:127.0.0.1:17001
-up enclave -plain -control tcp:127.0.0.1:17000 -config "$W/config.json"
+up enclave -plain -control tcp:127.0.0.1:17000
 sleep 0.5
-"$W/host" run -control tcp:127.0.0.1:17000 -target same-zone -n 2 -out "$W/runs/through the relay" > /dev/null
-"$W/host" baseline -config "$W/direct.json" -target same-zone -out "$W/runs/direct" > /dev/null
+"$W/host" run -control tcp:127.0.0.1:17000 -chips "$W/chips.json" -target same-zone -n 2 -out "$W/runs/through the relay" > /dev/null
+"$W/host" baseline -chips "$W/direct.json" -target same-zone -out "$W/runs/direct" > /dev/null
 "$W/host" report "$W"/runs/*/*.json
 f=$(ls "$W/runs/through the relay"/run-*[0-9].json | head -1)
-"$W/host" check "$f"
+"$W/host" check -chip "$K" "$f"
+# The same enclave, already running, tests a chip whose key was made only now. Each result is about its own chip.
+K2=$("$W/host" keygen -out "$W/k2")
+up host responder -listen tcp:127.0.0.1:17002 -key "$W/k2"
+sleep 0.5
+g=$("$W/host" run -control tcp:127.0.0.1:17000 -chip "$K2" -dial tcp:127.0.0.1:17002 -rounds 500 -out "$W/runs/a later chip")
+said=$("$W/host" check -chip "$K2" "$g")
+case $said in *"500 valid answers of 500"*"at most"*) echo "a chip made after the enclave started: ${said##*$'\n'}" ;; *) echo "the later chip was not timed: $said"; exit 1 ;; esac
+refused() { # what it is, what must be said, then the command
+  local what=$1 want=$2 said; shift 2
+  said=$("$@" 2>&1 || true)
+  case $said in *"$want"*) echo "$what: refused" ;; *) echo "$what was accepted: $said"; exit 1 ;; esac
+}
+refused "a result held up as another chip's" "REFUSED: the result is about another chip" "$W/host" check -chip "$K2" "$f"
+refused "a key that needs no secret" "needs no secret" "$W/host" run -control tcp:127.0.0.1:17000 -chip 0100000000000000000000000000000000000000000000000000000000000000 -dial tcp:127.0.0.1:17002 -out "$W/none"
 # A closer distance, a faster round, one changed letter of a signature, and a claim to be from an enclave: all refused.
 python3 - "$f" "$W" <<'PY'
 import base64, json, sys

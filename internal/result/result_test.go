@@ -20,10 +20,14 @@ import (
 	"pingtiming/internal/sock"
 )
 
-// chips starts a responder for "chip" and one holding another key for "impostor".
-func chips(t *testing.T) Config {
+// chip is a key and where to knock for it: what a request says about a chip.
+type chip struct{ Key, Dial string }
+
+// chips starts a responder for "chip" and one holding another key for "impostor". Nothing answers for "nowhere".
+func chips(t *testing.T) map[string]chip {
 	t.Helper()
-	cfg := Config{"nowhere": {strings.Repeat("00", 32), "tcp:127.0.0.1:1"}}
+	nobody, _, _ := ed25519.GenerateKey(rand.Reader)
+	cfg := map[string]chip{"nowhere": {hex.EncodeToString(nobody), "tcp:127.0.0.1:1"}}
 	for _, name := range []string{"chip", "impostor"} {
 		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 		if name == "impostor" {
@@ -43,7 +47,7 @@ func chips(t *testing.T) Config {
 				c.Close()
 			}
 		}()
-		cfg[name] = Target{hex.EncodeToString(pub), fmt.Sprintf("tcp:127.0.0.1:%d", l.Port())}
+		cfg[name] = chip{hex.EncodeToString(pub), fmt.Sprintf("tcp:127.0.0.1:%d", l.Port())}
 	}
 	return cfg
 }
@@ -75,9 +79,9 @@ func marshal(t *testing.T, v any) []byte {
 	return b
 }
 
-func (b *bench) test(t *testing.T, cfg Config, name string) (file, receipt []byte) {
+func (b *bench) test(t *testing.T, cfg map[string]chip, name string) (file, receipt []byte) {
 	t.Helper()
-	file, r, err := Test(b.line, cfg, Request{Target: name, Rounds: 200, TimeoutMS: 1000})
+	file, r, err := Test(b.line, Request{Chip: cfg[name].Key, Dial: cfg[name].Dial, Rounds: 200, TimeoutMS: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +109,7 @@ func TestResult(t *testing.T) {
 		t.Fatalf("%+v", first.Result)
 	}
 	// A test that fails takes its two counts and says why, with no distance.
-	for i, why := range map[int]string{1: "pinned key", 2: "cannot connect"} {
+	for i, why := range map[int]string{1: "the chip's key", 2: "cannot connect"} {
 		if f := c[i]; f.Count != uint64(2*i+1) || f.FastestNS != 0 || f.FarthestM != 0 || !strings.Contains(f.Problem, why) {
 			t.Fatalf("%+v", f.Result)
 		}
@@ -118,15 +122,59 @@ func TestResult(t *testing.T) {
 	if c[0].Nonce == c[3].Nonce || c[0].Transcript == c[3].Transcript {
 		t.Fatal("two tests shared a random number")
 	}
+	// Each file names the key its request gave, and nothing else about the chip.
+	for i, name := range []string{"chip", "impostor", "nowhere", "chip"} {
+		if c[i].Chip != cfg[name].Key || c[i].Target != "" || c[i].Version != Version {
+			t.Fatalf("%+v", c[i].Result)
+		}
+	}
+}
+
+// One line of counts serves chips whose keys did not exist when it began: nothing about a chip is in the enclave.
+func TestAnyChip(t *testing.T) {
+	b := newBench(t)
+	var last *Checked
+	for range 3 {
+		cfg := chips(t)
+		file, receipt := b.test(t, cfg, "chip")
+		c := b.must(t, file, receipt)
+		if c.Chip != cfg["chip"].Key || c.Valid != 200 || c.FarthestM == 0 || (last != nil && (!last.Follows(c.Checked) || last.Chip == c.Chip)) {
+			t.Fatalf("%+v", c.Result)
+		}
+		last = c
+	}
 }
 
 // A bad request is turned away before a TOT is drawn, so it takes no count.
 func TestBadRequestTakesNoCount(t *testing.T) {
 	cfg, b := chips(t), newBench(t)
-	for _, q := range []Request{{"nobody", 10, 100, false}, {"chip", 0, 100, false}, {"chip", 10, 0, false}, {"chip", ping.MaxRounds + 1, 100, false}} {
-		if _, r, err := Test(b.line, cfg, q); err == nil || r != nil {
-			t.Fatalf("%+v got a receipt", q)
+	good := Request{Chip: cfg["chip"].Key, Dial: cfg["chip"].Dial, Rounds: 10, TimeoutMS: 100}
+	for name, edit := range map[string]func(*Request){
+		"no key":                     func(q *Request) { q.Chip = "" },
+		"a key that is not hex":      func(q *Request) { q.Chip = strings.Repeat("zz", 32) },
+		"a short key":                func(q *Request) { q.Chip = q.Chip[:62] },
+		"a key that needs no secret": func(q *Request) { q.Chip = "01" + strings.Repeat("00", 31) },
+		"all zeros for a key":        func(q *Request) { q.Chip = strings.Repeat("00", 32) },
+		"no address":                 func(q *Request) { q.Dial = "" },
+		"an address of no kind":      func(q *Request) { q.Dial = "same-zone" },
+		"no rounds":                  func(q *Request) { q.Rounds = 0 },
+		"too many rounds":            func(q *Request) { q.Rounds = ping.MaxRounds + 1 },
+		"no time to answer":          func(q *Request) { q.TimeoutMS = 0 },
+	} {
+		q := good
+		edit(&q)
+		if _, r, err := Test(b.line, q); err == nil || r != nil {
+			t.Errorf("%s: got a receipt", name)
 		}
+	}
+	// A request says five things. One that says more, such as a name for the chip, is not read at all.
+	for _, line := range []string{`{"target":"chip","rounds":10,"timeoutMs":100}`, `{"chip":"` + good.Chip + `","dial":"` + good.Dial + `","rounds":10,"timeoutMs":100,"note":"x"}`} {
+		if _, err := ParseRequest([]byte(line)); err == nil {
+			t.Errorf("%s: read", line)
+		}
+	}
+	if q, err := ParseRequest(marshal(t, good)); err != nil || q != good {
+		t.Fatal(q, err)
 	}
 	file, receipt := b.test(t, cfg, "chip")
 	if c := b.must(t, file, receipt); c.Count != 1 {
@@ -192,6 +240,9 @@ func TestBoundNonsenseIsRefused(t *testing.T) {
 			r.AttestDrawnB64, _ = h.Attest(drawnData(h.Hash))
 		}},
 		{"a slow stopwatch", "ran slow", func(r *Result, _ bitgraph.Hidden) { r.ClockCheckNS -= 60_000_000 }},
+		{"a name for the chip", "not a ping result", func(r *Result, _ bitgraph.Hidden) { r.Target = "chip" }},
+		{"the format before, with no name", "not a ping result", func(r *Result, _ bitgraph.Hidden) { r.Version = versionNamed }},
+		{"a format not known", "not a ping result", func(r *Result, _ bitgraph.Hidden) { r.Version = "bitgraph-ping/4" }},
 	}
 	for _, k := range cases {
 		t.Run(k.name, func(t *testing.T) {
@@ -200,7 +251,7 @@ func TestBoundNonsenseIsRefused(t *testing.T) {
 				addr, _ := sock.Parse(cfg["chip"].Dial)
 				key, _ := hex.DecodeString(cfg["chip"].Key)
 				req := Request{Rounds: 200, TimeoutMS: 1000}
-				r := Result{Version: Version, Target: "chip", Chip: cfg["chip"].Key, Rounds: 200, Mode: "wait", TimeoutMS: 1000}
+				r := Result{Version: Version, Chip: cfg["chip"].Key, Rounds: 200, Mode: "wait", TimeoutMS: 1000}
 				r.AttestDrawnB64, _ = h.Attest(drawnData(h.Hash))
 				start := sock.Now()
 				r.Problem = r.measure(addr, key, h.Nonce, req)

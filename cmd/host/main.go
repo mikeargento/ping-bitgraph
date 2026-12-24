@@ -26,12 +26,14 @@ import (
 const usage = `host keygen    -out FILE                          make a responder's long-term key; prints the public half
 host responder -listen ADDR -key FILE [-spin]
 host relay     -listen ADDR -dial ADDR [-spin] [-delay 2ms] [-cheat challenge|answer|replay|early]
-host run       -control ADDR -target NAME        ask the enclave to test a chip; writes a result and its receipt
-host baseline  -config FILE -target NAME         the same measurement from here, with no enclave
-host check     [-pcr0 HEX] RESULT.json           check one result with its receipt and say what they show
+host run       -control ADDR CHIP                ask the enclave to test a chip; writes a result and its receipt
+host baseline  CHIP                              the same measurement from here, with no enclave
+host check     [-pcr0 HEX] [-chip KEY] RESULT.json   check one result with its receipt and say what they show
 host report    [-pcr0 HEX] RESULT.json ...
-A result's receipt sits beside it as RESULT.json.bitgraph.json. A report names each test by the folder it is in.
-Addresses are tcp:IP:PORT or vsock:CID:PORT.`
+CHIP is -chip KEY -dial ADDR, or -chips FILE -target NAME for a chip listed in a file kept here:
+{"NAME": {"key": "KEY", "dial": "ADDR"}}. The enclave is sent the key and the address, never the name.
+A result's receipt sits beside it as RESULT.json.bitgraph.json. A report names each test by the folder it is in, and each
+chip by the name in its file's name. Addresses are tcp:IP:PORT or vsock:CID:PORT.`
 
 func main() {
 	log.SetFlags(log.Ltime)
@@ -144,14 +146,18 @@ func relayCmd(args []string) error {
 
 type runFlags struct {
 	*flag.FlagSet
-	req result.Request
-	n   *int
-	out *string
+	req           result.Request
+	chips, target *string
+	n             *int
+	out           *string
 }
 
-func newRunFlags(name string) *runFlags {
+func newRunFlags(name, chips string) *runFlags {
 	f := &runFlags{FlagSet: flag.NewFlagSet(name, flag.ExitOnError)}
-	f.StringVar(&f.req.Target, "target", "", "")
+	f.StringVar(&f.req.Chip, "chip", "", "the chip's public key, in hex")
+	f.StringVar(&f.req.Dial, "dial", "", "where to reach it")
+	f.chips = f.String("chips", chips, "a list of chips kept on this computer")
+	f.target = f.String("target", "", "a chip's name in that list")
 	f.IntVar(&f.req.Rounds, "rounds", 5000, "")
 	f.IntVar(&f.req.TimeoutMS, "timeout", 100, "milliseconds per round")
 	f.BoolVar(&f.req.Spin, "spin", false, "")
@@ -163,7 +169,38 @@ func newRunFlags(name string) *runFlags {
 // receiptPath is where a file's BitGraph is kept: beside it, under its whole name.
 func receiptPath(path string) string { return path + ".bitgraph.json" }
 
+// chip fills in the request's key and address from the list, when the chip was given by name.
+func (f *runFlags) chip() error {
+	if *f.target == "" {
+		if len(f.req.Chip) < 8 {
+			return errors.New("which chip? -chip KEY -dial ADDR, or -chips FILE -target NAME")
+		}
+		*f.target = f.req.Chip[:8]
+		return nil
+	}
+	if f.req.Chip != "" || f.req.Dial != "" {
+		return errors.New("a chip is given by -target or by -chip and -dial, not both")
+	}
+	b, err := os.ReadFile(*f.chips)
+	if err != nil {
+		return err
+	}
+	var list map[string]struct{ Key, Dial string }
+	if err := json.Unmarshal(b, &list); err != nil {
+		return fmt.Errorf("%s: %w", *f.chips, err)
+	}
+	c, ok := list[*f.target]
+	if !ok {
+		return fmt.Errorf("%s lists no chip named %q", *f.chips, *f.target)
+	}
+	f.req.Chip, f.req.Dial = c.Key, c.Dial
+	return nil
+}
+
 func (f *runFlags) sessions(one func(result.Request) ([]byte, *bitgraph.Receipt, error)) error {
+	if err := f.chip(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(*f.out, 0o755); err != nil {
 		return err
 	}
@@ -176,7 +213,7 @@ func (f *runFlags) sessions(one func(result.Request) ([]byte, *bitgraph.Receipt,
 		if err != nil {
 			return err
 		}
-		path := filepath.Join(*f.out, fmt.Sprintf("%s-%s-%d.json", f.Name(), f.req.Target, time.Now().UnixNano()))
+		path := filepath.Join(*f.out, fmt.Sprintf("%s-%s-%d.json", f.Name(), *f.target, time.Now().UnixNano()))
 		if err := errors.Join(os.WriteFile(path, file, 0o644), os.WriteFile(receiptPath(path), b, 0o644)); err != nil {
 			return err
 		}
@@ -186,7 +223,7 @@ func (f *runFlags) sessions(one func(result.Request) ([]byte, *bitgraph.Receipt,
 }
 
 func run(args []string) error {
-	f := newRunFlags("run")
+	f := newRunFlags("run", "chips.json")
 	control := f.String("control", "vsock:16:7000", "")
 	f.Parse(args)
 	addr, err := sock.Parse(*control)
@@ -230,16 +267,11 @@ func ask(addr sock.Addr, req result.Request) (out result.Answer, err error) {
 }
 
 func baseline(args []string) error {
-	f := newRunFlags("baseline")
-	config := f.String("config", "direct.json", "")
+	f := newRunFlags("baseline", "direct.json")
 	f.Parse(args)
-	cfg, err := result.LoadConfig(*config)
-	if err != nil {
-		return err
-	}
 	line, err := bitgraph.NewLine(nil)
 	if err != nil {
 		return err
 	}
-	return f.sessions(func(req result.Request) ([]byte, *bitgraph.Receipt, error) { return result.Test(line, cfg, req) })
+	return f.sessions(func(req result.Request) ([]byte, *bitgraph.Receipt, error) { return result.Test(line, req) })
 }

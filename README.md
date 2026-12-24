@@ -6,8 +6,8 @@ so the fastest round trip puts a ceiling on how far away the other machine is.
 One test makes one BitGraph, inside one enclave:
 
 1. **Count N.** A TOT is drawn: a random number with no input from the request. It is signed and kept hidden.
-2. **The stopwatch.** The chip the request names is challenged thousands of times, and every challenge is made from the
-   TOT. The fastest round is kept.
+2. **The stopwatch.** The chip the request names, by its public key, is challenged thousands of times, and every
+   challenge is made from the TOT. The fastest round is kept.
 3. **Count N+1.** The chip, its time and every round are written down as one small file, and the file's SHA-256 is bound
    to the TOT and signed. The Nitro hardware attests it.
 4. **The receipt.** Only now is anything released: the file and its BitGraph.
@@ -15,6 +15,22 @@ One test makes one BitGraph, inside one enclave:
 The receipt is a BitGraph receipt, `bitgraph-tot-v3`, field for field as the BitGraph enclave makes them. This enclave is
 another image with keys and a line of counts of its own, so its fingerprint (PCR0) is another. It shares no code, key or
 ledger with the BitGraph enclave.
+
+## One image for any chip
+
+The image is one program. It holds no chip's key and no list of chips, so its fingerprint does not change when a chip is
+added, and one published image can test a chip that did not exist when it was built.
+
+A request says five things: the chip's public key, where to reach it, how many rounds, how long to wait for each, and
+whether to spin. One that says anything more is not read. The key is written into the result file that is bound, so a
+receipt is about that key and no other. The address is not written down: whatever sits on the way is untrusted, and only
+the key counts.
+
+Whoever reads a receipt compares its key with the key of the chip they care about (`host check -chip KEY`). A name for a
+chip is kept by whoever asks, on their own computer, and never reaches the enclave.
+
+A key that needs no secret is refused before a count is taken. A few Ed25519 public keys can be answered for by anybody,
+and a receipt about one of them would measure nothing.
 
 ## The parts
 
@@ -30,8 +46,7 @@ Go's standard library does all the cryptography. There are no other dependencies
 ## The protocol
 
 **Setup, not timed.** Both ends make a fresh X25519 key. The responder signs both keys, both nonces and its own long-term
-key with that long-term Ed25519 key, whose public half is part of the enclave's measured image. HKDF-SHA256 gives the
-session key. The relay sees the public halves only.
+key with that long-term Ed25519 key, whose public half is the key the request named. HKDF-SHA256 gives the session key. The relay sees the public halves only.
 
 **Each round.**
 1. The enclave makes the next challenge: HMAC-SHA256(the TOT's random number, session id || round number).
@@ -49,7 +64,7 @@ thrown away while the next round's clock keeps running, so it can only make that
 
 | File | What it is |
 |---|---|
-| `NAME.json` | The result: the chip's key, the fastest round, the distance, every round, the chip's signature |
+| `NAME.json` | The result, `bitgraph-ping/3`: the chip's key, the fastest round, the distance, every round, the chip's signature |
 | `NAME.json.bitgraph.json` | Its BitGraph |
 
 **The BitGraph** is made as the BitGraph enclave makes one. The TOT is 32 bytes from the Nitro hardware alone. Both records
@@ -76,7 +91,8 @@ A TOT is hidden here for as long as the rounds take, a few seconds. No other cou
 
 - Distance = fastest valid round × 150 km per millisecond. Nothing is subtracted for time spent in software, so the real
   distance can only be smaller.
-- The distance is to whatever holds the session key. That is the chip only if the key cannot leave the chip.
+- The distance is to whatever holds the secret half of the key in the result. That is the chip only if the key cannot
+  leave the chip, and only if the key is that chip's.
 - A session counts only if the responder signed exactly the challenges it was sent. A session whose challenges were altered gives no
   distance, even for its good rounds.
 - The stopwatch is compared with AWS's attested clock over each session. A slow stopwatch would make distances too small.
@@ -93,6 +109,9 @@ Nitro hardware with a root certificate of their own (`internal/nsm/nsmtest`), wh
 | Case | What must happen |
 |---|---|
 | Wrong long-term key | No session |
+| Chips whose keys were made after the line of counts began | Each tested, each result about its own key |
+| A key that needs no secret, a key of the wrong length, a request that says more than it should | Turned away before a count is taken |
+| A result of this format that names its chip by a word, or one of a format not known | Refused |
 | Wrong session key | Every round refused |
 | Altered challenge, altered answer, replayed answer | Exactly those rounds refused |
 | The relay guesses an answer before asking | Refused, however quick |
@@ -113,18 +132,22 @@ vsock and the Nitro calls exist only on an enclave host, so `aws/run.sh` is thei
 ## Running it on AWS
 
 `aws/stack.yaml` makes three machines in a network of their own. Each deletes itself after four hours. `aws/run.sh`
-builds the image, runs every measurement and the hostile cases, and writes `runs/aws-…/report.md`. Deleting the stack
-removes everything.
+builds the image and starts the enclave, and only then has each responder make its key. It runs every measurement and
+the hostile cases, and writes `runs/aws-…/report.md`. Deleting the stack removes everything.
 
-## The image that has run
+## Images
 
-On 2026-12-23 commit 591e243 ran in AWS Oregon and made 25 receipts, counts 1 to 50, with the fingerprint
+**The image for any chip** is this code. It has not run on AWS yet, so it has no fingerprint to give here.
+
+**An image that held its chips' keys** ran in AWS Oregon on 2026-12-23, from commit 591e243, and made 25 receipts, counts
+1 to 50, with the fingerprint
 
 `PCR0 dcf788a3458043459483ca8cdcd9fba884225280a108d10cd2b0d10ac9420e48f1a66b9d164f0ded0604c419369e6671`
 
-`internal/result/testdata/ping.json` is one of them, with its receipt beside it, and `go test` checks the two up to AWS's
-root certificate. `image/config.json` is the target list that image held. The image was built with Go 1.27.5, Docker 25.0.14
-and Nitro CLI 1.5.4.
+Its results are `bitgraph-ping/2`: they name each chip by a word as well as by its key. `host check` still reads them.
+`internal/result/testdata/ping.json` is one, with its receipt beside it, and `go test` checks the two up to AWS's root
+certificate. `image/config.json` is the list of chips that image held. It was built with Go 1.27.5, Docker 25.0.14 and
+Nitro CLI 1.5.4.
 
 ## License
 

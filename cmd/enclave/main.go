@@ -2,8 +2,9 @@
 // piece: it draws a hidden TOT at one count, times the chip the request names with challenges made from that TOT, writes
 // the result down as a file, binds that file at the next count, and hands back the file and its BitGraph.
 //
-// Whoever sends the request chooses the target's name, how many rounds and how long to wait for each. They cannot
-// choose the key a target must prove: that is in the measured image.
+// The image holds no chip's key, so one image tests any chip. Whoever sends the request names the chip by its public
+// key, and says where to reach it, how many rounds and how long to wait for each. The key is written into the file that
+// is bound, so a receipt is about that key and no other.
 package main
 
 import (
@@ -23,12 +24,9 @@ import (
 
 func main() {
 	control := flag.String("control", "vsock:any:7000", "where requests arrive")
-	config := flag.String("config", "/config.json", "targets and their pinned keys")
 	plain := flag.Bool("plain", false, "run outside an enclave, without attestation, for local tests")
 	flag.Parse()
 
-	cfg, err := result.LoadConfig(*config)
-	check(err)
 	// The keys and the count live in this memory only and end with it.
 	var hw bitgraph.Hardware = nsm.Module{}
 	if *plain {
@@ -45,24 +43,23 @@ func main() {
 	for {
 		c, err := l.Accept(false)
 		check(err)
-		if err := serve(c, line, cfg); err != nil {
+		if err := serve(c, line); err != nil {
 			log.Print(err)
 		}
 		c.Close()
 	}
 }
 
-func serve(c *sock.Conn, l *bitgraph.Line, cfg result.Config) error {
+func serve(c *sock.Conn, l *bitgraph.Line) error {
 	c.SetWait(10 * time.Second)
 	line, err := bufio.NewReaderSize(reader{c}, 1024).ReadSlice('\n')
 	if err != nil {
 		return err
 	}
-	var req result.Request
 	var out result.Answer
-	if err := json.Unmarshal(line, &req); err != nil {
+	if req, err := result.ParseRequest(line); err != nil {
 		out.Error = err.Error()
-	} else if out.File, out.Receipt, err = result.Test(l, cfg, req); err != nil {
+	} else if out.File, out.Receipt, err = result.Test(l, req); err != nil {
 		out.Error = err.Error()
 	}
 	b, err := json.Marshal(out)

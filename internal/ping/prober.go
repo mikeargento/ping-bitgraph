@@ -50,7 +50,7 @@ type Session struct {
 	Problem       string // why the session or its transcript failed, if it did
 }
 
-var ErrHandshake = errors.New("the responder did not prove it holds the pinned key")
+var ErrHandshake = errors.New("the responder did not prove it holds the chip's key")
 
 // Probe runs one session on c.
 func Probe(c *sock.Conn, cfg Config) (*Session, error) {
@@ -208,7 +208,7 @@ func (r *runner) finish(pinned ed25519.PublicKey, res *Session) {
 	case !bytes.Equal(r.in[8:], res.Transcript):
 		res.Problem = "the responder saw different challenges from the ones sent"
 	case !CheckTranscript(pinned, r.id, count, res.Transcript, sig):
-		res.Problem = "the transcript is not signed by the pinned key"
+		res.Problem = "the transcript is not signed by the chip's key"
 	default:
 		res.TranscriptOK = true
 	}

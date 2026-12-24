@@ -1,4 +1,4 @@
-# The enclave image: one static program and the list of targets with their pinned keys. Nothing else is in it.
+# The enclave image: one static program. Nothing else is in it, and nothing about any chip.
 FROM scratch
-COPY enclave config.json /
+COPY enclave /
 ENTRYPOINT ["/enclave"]

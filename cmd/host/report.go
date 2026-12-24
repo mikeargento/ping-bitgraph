@@ -51,7 +51,7 @@ func report(args []string) error {
 		if c.PCR0 != "" {
 			line = append(line, c)
 		}
-		g := group{filepath.Base(filepath.Dir(path)), c.Mode, c.PCR0 != "", c.Target}
+		g := group{filepath.Base(filepath.Dir(path)), c.Mode, c.PCR0 != "", chipName(path, c)}
 		groups[g] = append(groups[g], c)
 	}
 	keys := make([]group, 0, len(groups))
@@ -124,6 +124,17 @@ func report(args []string) error {
 	return nil
 }
 
+// chipName is what a report calls a result's chip: the name this program put in the file's name when it saved it
+// (run-NAME-TIME.json), or failing that the start of the chip's key. The file itself holds only the key.
+func chipName(path string, c *result.Checked) string {
+	name := strings.TrimSuffix(filepath.Base(path), ".json")
+	first, last := strings.Index(name, "-"), strings.LastIndex(name, "-")
+	if first < last {
+		return name[first+1 : last]
+	}
+	return c.Chip[:min(8, len(c.Chip))]
+}
+
 // read checks a result against the receipt beside it. A comparison made with no enclave has no image to be held to.
 func read(path, pcr0 string, comparisons bool) (*result.Checked, error) {
 	file, err := os.ReadFile(path)
@@ -145,11 +156,15 @@ func read(path, pcr0 string, comparisons bool) (*result.Checked, error) {
 func checkCmd(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	pcr0 := fs.String("pcr0", "", "the image's fingerprint")
+	chip := fs.String("chip", "", "the public key of the chip the result must be about")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
 		return errors.New("one result, please")
 	}
 	c, err := read(fs.Arg(0), *pcr0, false)
+	if err == nil && *chip != "" && !strings.EqualFold(*chip, c.Chip) {
+		err = fmt.Errorf("the result is about another chip, %s", c.Chip)
+	}
 	if err != nil {
 		return fmt.Errorf("REFUSED: %w", err)
 	}
