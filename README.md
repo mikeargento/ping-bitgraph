@@ -37,8 +37,10 @@ and a receipt about one of them would measure nothing.
 **A stand-in with a key.** An ordinary machine holding an Ed25519 key answers the pings. It shows what the enclave and
 the receipt do, and it is what has run on AWS. It proves nothing about a chip.
 
-**An NVIDIA GPU.** Written and tested against a stand-in GPU made for the tests. It has not yet met NVIDIA's firmware,
-nor DMTF's own responder. The enclave takes the timer's place in the DBLV experiments
+**An NVIDIA GPU.** Written, and tried on 2026-12-24 against the DBLV experiments' own programs (`aws/sim.sh`): their
+mock GPU, which is DMTF's responder set up as NVIDIA's driver requires, their relay with NVIDIA's driver code in it, and
+their simulated GPU. Both ends derived the same keys, the driver's code took the key package, and 2,000 rounds checked.
+It has not yet met NVIDIA's firmware. The enclave takes the timer's place in the DBLV experiments
 (github.com/Bill-Foster-Illinois/dblv-blackwell), whose GPU side is used as it is:
 
 1. **The session.** The enclave runs NVIDIA's start-up session (SPDM 1.1) with the GPU itself, through a relay in the
@@ -203,7 +205,35 @@ Each round crosses the network between the enclave and the GPU, so the distance 
 
 ## Images
 
-**The image for any chip** is this code. It has not run on AWS yet, so it has no fingerprint to give here.
+**The image for any chip** ran in AWS Oregon on 2026-12-24 and has the fingerprint
+
+`PCR0 ccae579c6b214b7501c823805cdba3b5b00cd7c859920fb02fc4dd4b439acc7179d748fa9d731f7152dd07f20783826d`
+
+It is the one program `cmd/enclave`, whose SHA-256 is
+`6efccfa04df2716737f38ae2e4dda9e715623d73845809fee9fd2fbf4cc0161f`, built from the commit that fixes the program's mode
+and time before the image is built. With stand-ins for chips it made 25 receipts in one line, counts 1 to 50. It holds
+the hash of NVIDIA's root, and has not met a GPU.
+
+**Rebuilding it.** The same program and the same fingerprint came out of three builds: two from the program built on
+macOS, one from the program built on Ubuntu 24.04.
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o enclave ./cmd/enclave
+sha256sum enclave
+```
+
+```bash
+chmod 755 enclave && touch -d @0 enclave && docker build --no-cache -t ping-timing . && nitro-cli build-enclave --docker-uri ping-timing:latest --output-file ping.eif
+```
+
+The first needs Go 1.27.5 and nothing else. The second needs the `Dockerfile` here beside the program, Docker and the
+Nitro CLI: these were Docker 25.0.14 and Nitro CLI 1.5.4 on Amazon Linux 2023. The Nitro CLI adds AWS's kernel and
+init to the image, so another release of it may give another fingerprint. The program's mode and time reach the image,
+which is why both are set first.
+
+**A test image for the GPU path** was built with the `dblvtest` tag and the root of a stand-in GPU (`cmd/mockgpu`), and
+ran in the same place on the same day: a session, the hand-over of the keys and the rounds, inside the enclave, with
+ten receipts in one line. It has another fingerprint and is not published.
 
 **An image that held its chips' keys** ran in AWS Oregon on 2026-12-23, from commit 591e243, and made 25 receipts, counts
 1 to 50, with the fingerprint

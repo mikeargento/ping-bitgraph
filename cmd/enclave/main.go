@@ -54,9 +54,10 @@ func main() {
 }
 
 func serve(c *sock.Conn, l *bitgraph.Line) error {
-	c.SetWait(10 * time.Second)
+	const patience = 10 * time.Second
+	c.SetWait(time.Second)
 	// A request is one line. A GPU's carries three certificates, so it can be a few thousand bytes, and no more than this.
-	line, err := bufio.NewReaderSize(reader{c}, 64<<10).ReadSlice('\n')
+	line, err := bufio.NewReaderSize(reader{c, sock.Now() + int64(patience)}, 64<<10).ReadSlice('\n')
 	if err != nil {
 		return err
 	}
@@ -73,14 +74,23 @@ func serve(c *sock.Conn, l *bitgraph.Line) error {
 	return c.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...))
 }
 
-type reader struct{ c *sock.Conn }
+// reader reads a request from a connection until its deadline. A read that returns nothing is not the end: a signal
+// can cut a read short, and the kernel's own wait can run out before the caller's has.
+type reader struct {
+	c        *sock.Conn
+	deadline int64 // a sock.Now value
+}
 
 func (r reader) Read(b []byte) (int, error) {
-	n, err := r.c.ReadSome(b)
-	if n == 0 && err == nil {
-		err = sock.ErrTimeout
+	for {
+		n, err := r.c.ReadSome(b)
+		if n > 0 || err != nil {
+			return n, err
+		}
+		if sock.Now() >= r.deadline {
+			return 0, sock.ErrTimeout
+		}
 	}
-	return n, err
 }
 
 func check(err error) {
