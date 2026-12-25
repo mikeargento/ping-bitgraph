@@ -31,6 +31,22 @@ refused() { # what it is, what must be said, then the command
   case $said in *"$want"*) echo "$what: refused" ;; *) echo "$what was accepted: $said"; exit 1 ;; esac
 }
 refused "a result held up as another chip's" "REFUSED: the result is about another chip" "$W/host" check -chip "$K2" "$f"
+# Landmarks first: two more machines with keys of their own, timed before the chip, all in one BitGraph.
+L1=$("$W/host" keygen -out "$W/l1") L2=$("$W/host" keygen -out "$W/l2")
+up host responder -listen tcp:127.0.0.1:17003 -key "$W/l1"
+up host responder -listen tcp:127.0.0.1:17004 -key "$W/l2"
+sleep 0.5
+cat > "$W/landmarks.json" <<JSON
+[{"name": "north", "key": "$L1", "dial": "tcp:127.0.0.1:17003", "place": "this computer"},
+ {"name": "south", "key": "$L2", "dial": "tcp:127.0.0.1:17004", "place": "this computer"},
+ {"name": "nobody", "key": "$K2", "dial": "tcp:127.0.0.1:1"}]
+JSON
+m=$("$W/host" run -control tcp:127.0.0.1:17000 -chips "$W/chips.json" -target same-zone -landmarks "$W/landmarks.json" -landmark-rounds 300 -rounds 500 -out "$W/runs/landmarks first")
+said=$("$W/host" check -chip "$K" -landmarks "$W/landmarks.json" "$m")
+case $said in *"north (this computer): fastest round"*"south (this computer): fastest round"*"nobody: no distance"*"So the chip was at most"*"from north"*) echo "$said" | grep -E "^Landmarks|^ +(south|nobody|each)|^So the chip" ;; *) echo "the landmarks were not timed: $said"; exit 1 ;; esac
+echo "[{\"name\": \"itself\", \"key\": \"$K\", \"dial\": \"tcp:127.0.0.1:17101\"}]" > "$W/itself.json"
+"$W/host" report -landmarks "$W/landmarks.json" "$W/runs/landmarks first"/*.json | grep -A5 "^| Test | Count | Landmark"
+refused "a chip named as its own landmark" "named twice, or is the chip" "$W/host" run -control tcp:127.0.0.1:17000 -chips "$W/chips.json" -target same-zone -landmarks "$W/itself.json" -out "$W/none"
 refused "a key that needs no secret" "needs no secret" "$W/host" run -control tcp:127.0.0.1:17000 -chip 0100000000000000000000000000000000000000000000000000000000000000 -dial tcp:127.0.0.1:17002 -out "$W/none"
 # A closer distance, a faster round, one changed letter of a signature, and a claim to be from an enclave: all refused.
 python3 - "$f" "$W" <<'PY'

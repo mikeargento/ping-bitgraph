@@ -6,11 +6,13 @@ so the fastest round trip puts a ceiling on how far away the other machine is.
 One test makes one BitGraph, inside one enclave:
 
 1. **Count N.** A TOT is drawn: a random number with no input from the request. It is signed and kept hidden.
-2. **The stopwatch.** The chip the request names, by its public key, is challenged thousands of times, and every
-   challenge is made from the TOT. The fastest round is kept.
-3. **Count N+1.** The chip, its time and every round are written down as one small file, and the file's SHA-256 is bound
-   to the TOT and signed. The Nitro hardware attests it.
-4. **The receipt.** Only now is anything released: the file and its BitGraph.
+2. **Where the enclave is.** If the request names landmarks, machines at known places that each hold a key, each is
+   timed first. The fastest round to each says how far the enclave can be from it at most.
+3. **The stopwatch.** The chip the request names, by its public key, is challenged thousands of times, and every
+   challenge is made from the TOT and from what the landmarks showed. The fastest round is kept.
+4. **Count N+1.** The chip, its time, the landmarks and every round are written down as one small file, and the file's
+   SHA-256 is bound to the TOT and signed. The Nitro hardware attests it.
+5. **The receipt.** Only now is anything released: the file and its BitGraph.
 
 The receipt is a BitGraph receipt, `bitgraph-tot-v3`, field for field as the BitGraph enclave makes them. This enclave is
 another image with keys and a line of counts of its own, so its fingerprint (PCR0) is another. It shares no code, key or
@@ -22,7 +24,7 @@ The image is one program. It holds no chip's key and no list of chips, so its fi
 added, and one published image can test a chip that did not exist when it was built.
 
 A request says five things: the chip's public key, where to reach it, how many rounds, how long to wait for each, and
-whether to spin. One that says anything more is not read. The key is written into the result file that is bound, so a
+whether to spin. It may add landmarks. One that says anything more is not read. The key is written into the result file that is bound, so a
 receipt is about that key and no other. The address is not written down: whatever sits on the way is untrusted, and only
 the key counts.
 
@@ -31,6 +33,37 @@ chip is kept by whoever asks, on their own computer, and never reaches the encla
 
 A key that needs no secret is refused before a count is taken. A few Ed25519 public keys can be answered for by anybody,
 and a receipt about one of them would measure nothing.
+
+## Landmarks: where the enclave is
+
+A chip's distance from the enclave says little until it is known where the enclave is. So a request may name up to
+eight landmarks, each by its public key and an address, and how many rounds each gets. A landmark is an ordinary
+machine at a known place, holding an Ed25519 key and answering as a stand-in does (`host responder`).
+
+Inside one test, after the TOT is drawn and before anything is bound:
+
+1. Each landmark is timed in the request's order. Its challenges are made from the TOT and its place in the request,
+   and it signs for the ones it saw.
+2. The chip is timed. Its challenges are made from the TOT and a SHA-256 of everything the landmarks showed. For a GPU
+   the same goes for the 32 bytes it signs. So the chip's part cannot have begun before the landmarks' part ended.
+3. All of it is bound as one file, with one receipt.
+
+What a reader gets:
+
+- **The enclave was at most so far from each landmark.** Several landmarks give an area the enclave must be in.
+- **The chip was at most so far from each landmark:** the enclave's distance from the landmark and the chip's distance
+  from the enclave, added.
+- Whatever carries the messages can only add delay. That makes an area larger and never wrong.
+
+A landmark that cannot be reached, holds another key or had its challenges changed on the way is written down with
+the reason and gives no distance. The test goes on. A chip cannot be its own landmark, and none is named twice.
+
+The enclave is told keys and addresses, and writes down keys. Where a key is, is the claim of whoever publishes a list
+of landmarks: `[{"name", "key", "dial", "place"}]`. `host run -landmarks FILE` reads one to ask, and `host check` and
+`host report` read one to call each landmark by its name. A reader trusts the list for the places and nothing else.
+
+Every receipt also carries AWS's own word on where the enclave is: the region named in the attestation's certificates,
+which `host check` prints. It rests on AWS. The landmarks rest on the list. They are two sources.
 
 ## Two kinds of chip
 
@@ -101,7 +134,7 @@ thrown away while the next round's clock keeps running, so it can only make that
 
 | File | What it is |
 |---|---|
-| `NAME.json` | The result, `bitgraph-ping/3`: the chip's key, the fastest round, the distance, every round, the chip's signature |
+| `NAME.json` | The result, `bitgraph-ping/3`: the chip's key, the fastest round, the distance, every round, the chip's signature, and the same for each landmark |
 | `NAME.json.bitgraph.json` | Its BitGraph |
 
 **The BitGraph** is made as the BitGraph enclave makes one. The TOT is 32 bytes from the Nitro hardware alone. Both records
@@ -115,8 +148,8 @@ Any checker of `bitgraph-tot-v3` receipts can check the pair once it is told to 
 one of BitGraph's published images, so without that it says no. With the npm package `@mikeargento/bitgraph-verify`:
 `verifyAttested({ proof, bytes, pcr0: [FINGERPRINT] })`.
 
-`host check` does the same in Go and then reads the result. It makes every challenge again from the released TOT and checks
-that those are the ones the chip signed for. So the answers cannot be older than the TOT, and the TOT was hidden until they
+`host check` does the same in Go and then reads the result. It makes every challenge again from the released TOT, and from
+the landmarks if there are any, and checks that those are the ones the chip and each landmark signed for. So the answers cannot be older than the TOT, and the TOT was hidden until they
 were all in.
 
 A test that fails after its TOT is drawn is bound as well, with the reason and no distance. Dropping it would leave a gap in
@@ -132,6 +165,9 @@ A TOT is hidden here for as long as the rounds take, a few seconds. No other cou
   leave the chip, and only if the key is that chip's.
 - A session counts only if the responder signed exactly the challenges it was sent. A session whose challenges were altered gives no
   distance, even for its good rounds.
+- A landmark's distance is to whatever holds its key, as a chip's is. Where that is, is the list's claim.
+- A chip's distance from a landmark is two distances added, so it is never too small, and it is larger than the truth
+  unless the three are in a line.
 - The stopwatch is compared with AWS's attested clock over each session. A slow stopwatch would make distances too small.
 
 Two ways of waiting are measured. "Wait" sleeps until the answer arrives. "Spin" asks again and again, which costs a
@@ -139,7 +175,7 @@ whole processor and leaves out the time it takes to wake up.
 
 ## Tests
 
-`go test ./...` takes about six seconds and `./local.sh` rehearses the programs on one computer. The tests stand in for the
+`go test ./...` takes about ten seconds and `./local.sh` rehearses the programs on one computer. The tests stand in for the
 Nitro hardware with a root certificate of their own (`internal/nsm/nsmtest`), which nothing else accepts. Set
 `BITGRAPH_VERIFY` to the folder of the npm package `@mikeargento/bitgraph-verify` to run the published checker as well.
 
@@ -163,6 +199,12 @@ Nitro hardware with a root certificate of their own (`internal/nsm/nsmtest`), wh
 | A bad request | Turned away before a count is taken |
 | 5,000 rounds | No allocations |
 | A real attestation, then the same one damaged | Accepted, then refused |
+| A real attestation's region | Read from AWS's certificates: `us-west-2` |
+| Landmarks, then the chip | One receipt with each distance; every part has challenges of its own |
+| A landmark that is not there, or holds another key | Written down with the reason, no distance, and the chip is still timed |
+| A request with nine landmarks, one named twice, the chip as its own landmark, or a landmark key that needs no secret | Turned away before a count is taken |
+| A result with a landmark left out, added, moved, from another test, or with one time, status or reason changed | Refused: the chip's challenges no longer follow from it |
+| A GPU's result with a landmark left out | Refused: the exchange the GPU signed no longer follows from it |
 | A GPU not as NVIDIA's driver requires, with other certificates, or signing with another key | No session |
 | A relay that changes any byte of the session | No session, or the GPU's own chain and secret |
 | A host that answers for the GPU, repeats an answer, runs another channel or names an IV twice | No valid round |
@@ -178,7 +220,7 @@ removes everything.
 
 | Script | What it does |
 |---|---|
-| `aws/run.sh` | Builds the image and starts the enclave, and only then has each stand-in make its key. Runs every measurement and the hostile cases with stand-ins, and writes `runs/aws-…/report.md` |
+| `aws/run.sh` | Builds the image and starts the enclave, and only then has each stand-in make its key. Runs every measurement and the hostile cases with stand-ins, then tests with two of the machines as landmarks, and writes `runs/aws-…/report.md` |
 | `aws/sim.sh` | Builds the DBLV experiments on the Ubuntu machine as their own guide says, runs their own tests, and then `aws/sim-tests.sh`: this code against their mock GPU, their relay with NVIDIA's driver code in it, and their simulated GPU |
 | `aws/gpu.sh` | Times a real GPU on a rented confidential GPU VM. Not yet run on a GPU |
 
@@ -205,7 +247,11 @@ Each round crosses the network between the enclave and the GPU, so the distance 
 
 ## Images
 
-**The image for any chip** ran in AWS Oregon on 2026-12-24 and has the fingerprint
+**This code, with landmarks,** has not run on AWS yet, so it has no fingerprint here. Its program `cmd/enclave` has the
+SHA-256 `9310d0cab5afdefcd4b282520304e611b705445dda63b16405135a98b6e90201`, built as below. `go test` and `./local.sh`
+pass, and `aws/run.sh` is its test on Nitro.
+
+**The image for any chip, before landmarks,** ran in AWS Oregon on 2026-12-24, from commit 361b20c, and has the fingerprint
 
 `PCR0 a3d7b9c10fffcbf7f600c9ce6fc94e96cee2e734f9951a0edf104c931f2e7e3fcf25ad9e288077d5190cf5b4cc011bde`
 
@@ -215,7 +261,7 @@ one line, counts 1 to 650, with none missing: the measurements and hostile cases
 one after another. `internal/result/testdata/ping3.json` is one of them, with its receipt beside it, and `go test`
 checks the two up to AWS's root certificate. The image holds the hash of NVIDIA's root, and has not met a GPU.
 
-**Rebuilding it.** The program built on macOS and the program built on Ubuntu 24.04 were the same, byte for byte, and
+**Rebuilding one.** For that image, the program built on macOS and the program built on Ubuntu 24.04 were the same, byte for byte, and
 an image built from each had this fingerprint.
 
 ```bash

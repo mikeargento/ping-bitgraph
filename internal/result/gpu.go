@@ -107,6 +107,10 @@ func testGPU(l *bitgraph.Line, roots [][32]byte, req Request) ([]byte, *bitgraph
 	if req.Rounds < 1 || req.Rounds > ping.MaxRounds || req.TimeoutMS < 1 || req.TimeoutMS > 10_000 {
 		return nil, nil, errors.New("rounds or timeout out of range")
 	}
+	marks, err := readLandmarks(req, nil)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	return l.Make(func(tot bitgraph.Hidden) ([]byte, error) {
 		r := Result{
@@ -122,7 +126,8 @@ func testGPU(l *bitgraph.Line, roots [][32]byte, req Request) ([]byte, *bitgraph
 			return nil, err
 		}
 		start := sock.Now()
-		r.Problem = r.measureGPU(session, rounds, roots, tot.Nonce, req)
+		r.Landmarks = measureLandmarks(marks, tot.Nonce, req)
+		r.Problem = r.measureGPU(session, rounds, roots, chipSecret(tot.Nonce, r.Landmarks), req)
 		if r.AttestDoneB64, err = tot.Attest(doneData(tot.Hash)); err != nil {
 			return nil, err
 		}
@@ -210,9 +215,10 @@ func (r *Result) openSession(addr sock.Addr, roots [][32]byte, secret [32]byte, 
 }
 
 // checkGPU is what a reader checks of a GPU's result, beyond what every result must show: that its certificates lead
-// to one of NVIDIA's roots, that the GPU signed the exchange, and that the exchange holds the 32 bytes the TOT gives.
-// The rounds themselves rest on the enclave's word, as its attestation carries it: only the enclave held the key.
-func (r *Result) checkGPU(c *Checked, roots [][32]byte) error {
+// to one of NVIDIA's roots, that the GPU signed the exchange, and that the exchange holds the 32 bytes the TOT gives,
+// with the landmarks if there were any. The rounds themselves rest on the enclave's word, as its attestation carries
+// it: only the enclave held the key.
+func (r *Result) checkGPU(c *Checked, secret [32]byte, roots [][32]byte) error {
 	g := r.GPU
 	if r.Version != Version || r.TranscriptOK || r.Transcript != "" || r.TranscriptSig != "" || r.Late != 0 || g.Channel >= nvkeys.MaxChannels {
 		return errors.New("not a GPU's result")
@@ -239,7 +245,7 @@ func (r *Result) checkGPU(c *Checked, roots [][32]byte) error {
 	if !spdm.CheckSigned(g.Chain, g.Exchange, g.Signature, certs[len(certs)-1]) {
 		return errors.New("the GPU did not sign this exchange")
 	}
-	if random, ok := spdm.RequesterRandom(g.Exchange); !ok || random != nvping.Random(c.Nonce) {
+	if random, ok := spdm.RequesterRandom(g.Exchange); !ok || random != nvping.Random(secret) {
 		return errors.New("the exchange the GPU signed was not made from this TOT")
 	}
 	if tag := nvping.SessionTag(g.Exchange, g.Signature); r.SessionID != hex.EncodeToString(tag[:]) {

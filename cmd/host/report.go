@@ -31,7 +31,20 @@ func (g group) name() string {
 func report(args []string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	pcr0 := fs.String("pcr0", "", "the image's fingerprint; results from any other image are refused; those made with no enclave are only for comparison")
+	list := fs.String("landmarks", "", "a list of landmarks, to call each by its name")
 	fs.Parse(args)
+	named := map[string]string{}
+	if *list != "" {
+		marks, err := loadLandmarks(*list)
+		if err != nil {
+			return err
+		}
+		for _, m := range marks {
+			named[strings.ToLower(m.Key)] = m.Name
+		}
+	}
+	var marked []string // one line for each landmark of each result that has any
+	regions := map[string]bool{}
 	groups := map[group][]*result.Checked{}
 	var refused []string
 	var skew, span time.Duration
@@ -53,6 +66,23 @@ func report(args []string) error {
 		}
 		g := group{filepath.Base(filepath.Dir(path)), c.Mode, c.PCR0 != "", chipName(path, c)}
 		groups[g] = append(groups[g], c)
+		if c.Region != "" {
+			regions[c.Region] = true
+		}
+		for _, l := range c.Landmarks {
+			name, ok := named[l.Key]
+			if !ok {
+				name = l.Key[:12]
+			}
+			enclave, chip := "none: "+l.Problem, "none"
+			if l.FastestNS != 0 {
+				enclave = fmt.Sprintf("%.1f km", km(l.FarthestM))
+				if c.FastestNS != 0 {
+					chip = fmt.Sprintf("%.1f km", km(l.FarthestM+c.FarthestM))
+				}
+			}
+			marked = append(marked, fmt.Sprintf("| %s | %d | %s | %d | %d | %s | %s | %s |", g.test, c.Count, name, l.Rounds, l.Valid, us(time.Duration(l.FastestNS)), enclave, chip))
+		}
 	}
 	keys := make([]group, 0, len(groups))
 	for g := range groups {
@@ -100,6 +130,21 @@ func report(args []string) error {
 		}
 		s := stats[g]
 		fmt.Printf("| To %s | %s | %s | %s | %.1f km |\n", g.target, g.mode, us(s.Min-base.Min), us(s.Median-base.Median), s.MaxKM()-base.MaxKM())
+	}
+	if len(marked) > 0 {
+		fmt.Println("\n| Test | Count | Landmark | Rounds | Valid | Fastest round | Enclave from the landmark, at most | Chip from the landmark, at most |")
+		fmt.Println("|---|---|---|---|---|---|---|---|")
+		for _, m := range marked {
+			fmt.Println(m)
+		}
+	}
+	if len(regions) > 0 {
+		names := make([]string, 0, len(regions))
+		for r := range regions {
+			names = append(names, r)
+		}
+		sort.Strings(names)
+		fmt.Printf("\nAWS region, as the attestations' own certificates name it: %s.\n", strings.Join(names, ", "))
 	}
 	if span > 0 {
 		fmt.Printf("\nClock check: over %.3f s by AWS's attested clock, the stopwatch read %+d ms more.\n", span.Seconds(), skew.Milliseconds())
@@ -158,9 +203,31 @@ func checkCmd(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	pcr0 := fs.String("pcr0", "", "the image's fingerprint")
 	chip := fs.String("chip", "", "the public key of the chip the result must be about")
+	list := fs.String("landmarks", "", "a list of landmarks, to call each by its name and place")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
 		return errors.New("one result, please")
+	}
+	named := map[string]mark{}
+	if *list != "" {
+		marks, err := loadLandmarks(*list)
+		if err != nil {
+			return err
+		}
+		for _, m := range marks {
+			named[strings.ToLower(m.Key)] = m
+		}
+	}
+	// call is what a landmark is called: its name and place from the list, or the start of its key.
+	call := func(key string) string {
+		m, ok := named[key]
+		switch {
+		case ok && m.Place != "":
+			return m.Name + " (" + m.Place + ")"
+		case ok:
+			return m.Name
+		}
+		return "the landmark " + key[:min(12, len(key))]
 	}
 	c, err := read(fs.Arg(0), *pcr0, false)
 	if err == nil && *chip != "" && !strings.EqualFold(*chip, c.Chip) {
@@ -174,6 +241,20 @@ func checkCmd(args []string) error {
 	if c.PCR0 != "" {
 		fmt.Printf("             attested by AWS at        %s\n", c.Drawn.Format(clock))
 	}
+	for i, l := range c.Landmarks {
+		head := "            "
+		if i == 0 {
+			head = "Landmarks   "
+		}
+		if l.FastestNS == 0 {
+			fmt.Printf("%s %s: no distance. %s\n", head, call(l.Key), l.Problem)
+			continue
+		}
+		fmt.Printf("%s %s: fastest round %s, so the enclave was at most %.1f km from it\n", head, call(l.Key), us(time.Duration(l.FastestNS)), km(l.FarthestM))
+	}
+	if len(c.Landmarks) > 0 {
+		fmt.Println("             each signed for challenges made from this TOT; the chip's were made from the TOT and all of the above")
+	}
 	if c.GPU != nil && len(c.GPU.Chain) > 0 {
 		fmt.Println("Session      opened with the GPU itself: it signed an exchange that holds 32 bytes made from this TOT")
 		fmt.Printf("             its certificates lead to NVIDIA's root; the host was given every key but channel %d's\n", c.GPU.Channel)
@@ -186,6 +267,9 @@ func checkCmd(args []string) error {
 	if c.PCR0 != "" {
 		fmt.Printf("             attested by AWS at        %s\n", c.Time.Format(clock))
 		fmt.Printf("             by the enclave image      %s\n", c.PCR0)
+		if c.Region != "" {
+			fmt.Printf("             in the AWS region         %s, as AWS's own certificates name it\n", c.Region)
+		}
 	} else {
 		fmt.Println("             not made in an enclave")
 	}
@@ -193,8 +277,17 @@ func checkCmd(args []string) error {
 		fmt.Printf("No distance. %s\n", c.Problem)
 		return nil
 	}
-	fmt.Printf("Fastest round %s, so the chip was at most %.1f km away.\n", us(time.Duration(c.FastestNS)), math.Ceil(float64(c.FarthestM)/100)/10)
+	fmt.Printf("Fastest round %s, so the chip was at most %.1f km from the enclave.\n", us(time.Duration(c.FastestNS)), km(c.FarthestM))
+	// A chip that far from the enclave, and the enclave that far from a landmark, is no farther from the landmark than both together.
+	for _, l := range c.Landmarks {
+		if l.FastestNS != 0 {
+			fmt.Printf("So the chip was at most %.1f km from %s.\n", km(l.FarthestM+c.FarthestM), call(l.Key))
+		}
+	}
 	return nil
 }
+
+// km is a distance in meters as kilometers, rounded up to a tenth: a bound is never rounded toward closer.
+func km(meters int64) float64 { return math.Ceil(float64(meters)/100) / 10 }
 
 func us(d time.Duration) string { return fmt.Sprintf("%.1f µs", float64(d)/1e3) }

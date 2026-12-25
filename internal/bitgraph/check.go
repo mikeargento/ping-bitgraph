@@ -29,6 +29,7 @@ type Checked struct {
 	TOTHash [32]byte
 	PCR0    string    // the enclave image; empty when it was not made in one
 	Time    time.Time // when the hardware attested it, by AWS's clock
+	Region  string    // the AWS region the attestation's certificates name, such as "us-west-2"
 
 	prev, hash string
 }
@@ -121,7 +122,7 @@ func Check(receipt, file []byte, rules Rules) (*Checked, error) {
 	if d.PCR0 != e.Measurement {
 		return nil, errors.New("attestation: the receipt names another image")
 	}
-	c.PCR0, c.Time = d.PCR0, d.Time
+	c.PCR0, c.Time, c.Region = d.PCR0, d.Time, d.Region
 	return c, nil
 }
 

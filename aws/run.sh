@@ -77,6 +77,17 @@ for c in challenge answer replay early; do
   mode "-cheat $c" ""
   parent "./host run -target same-zone -rounds 500 -out 'runs/relay cheats, $c'"
 done
+echo "== landmarks first: the parent and the other zone, then the chip in the same zone, all in one BitGraph"
+mode -spin -spin
+mark() { printf '{"name":"%s","key":"%s","dial":"%s","place":"%s"}' "$@"; }
+printf '[%s,%s]\n' "$(mark parent "$KP" vsock:3:7100 "the enclave's own machine")" "$(mark other-zone "$KO" vsock:3:7102 "another zone of the region")" | parent 'cat > landmarks.json'
+parent "./host run -target same-zone -landmarks landmarks.json -landmark-rounds 1000 -rounds $ROUNDS -n 3 -spin -out 'runs/landmarks first'"
+echo "== a relay changes one landmark's challenges: that landmark gives nothing, and the rest stands"
+parent "$(bg relay -listen vsock:any:7104 -dial "tcp:$OTHER:7001" -cheat challenge) sleep 0.7"
+printf '[%s,%s]\n' "$(mark parent "$KP" vsock:3:7100 "the enclave's own machine")" "$(mark other-zone "$KO" vsock:3:7104 "another zone of the region")" | parent 'cat > landmarks-cheat.json'
+parent "./host run -target same-zone -landmarks landmarks-cheat.json -landmark-rounds 500 -rounds 500 -spin -out 'runs/landmark relay cheats'"
+parent 'cat landmarks.json' > "$OUT/landmarks.json"
+
 echo "== a responder with the wrong key"
 mode "" ""
 far "$SAME" "pkill -x host; sleep 0.3; rm -f wrong.key; ./host keygen -out wrong.key > /dev/null; $(bg responder -listen tcp:0.0.0.0:7001 -key wrong.key)"
@@ -84,6 +95,8 @@ parent "./host run -target same-zone -rounds 500 -out 'runs/wrong key'"
 
 echo "== results"
 scp -q -r "${OPTS[@]}" "ec2-user@$PARENT:runs" "$OUT/results"
-go run ./cmd/host report -pcr0 "$PCR0" "$OUT"/results/*/*.json | tee "$OUT/report.md"
+go run ./cmd/host report -pcr0 "$PCR0" -landmarks "$OUT/landmarks.json" "$OUT"/results/*/*.json | tee "$OUT/report.md"
+echo "== one BitGraph, with landmarks"
+go run ./cmd/host check -pcr0 "$PCR0" -chip "$KS" -landmarks "$OUT/landmarks.json" "$(ls "$OUT"/results/"landmarks first"/run-same-zone-*[0-9].json | head -1)"
 echo "== one BitGraph"
 go run ./cmd/host check -pcr0 "$PCR0" -chip "$KS" "$(ls "$OUT"/results/paths/run-same-zone-*[0-9].json | head -1)"

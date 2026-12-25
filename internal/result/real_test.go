@@ -26,7 +26,7 @@ func TestRealReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Count != 25 || c.Valid != 5000 || c.FastestNS != 271540 || c.FarthestM != 40731 || c.PCR0 != realPCR0 {
+	if c.Count != 25 || c.Valid != 5000 || c.FastestNS != 271540 || c.FarthestM != 40731 || c.PCR0 != realPCR0 || c.Region != "us-west-2" {
 		t.Errorf("count %d, %d valid, %d ns, %d m, image %s", c.Count, c.Valid, c.FastestNS, c.FarthestM, c.PCR0)
 	}
 
@@ -63,7 +63,7 @@ func TestRealReceiptOfAnyChip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Version != Version || c.Target != "" || c.Count != 25 || c.Valid != 5000 || c.FastestNS != 154623 || c.FarthestM != 23194 ||
+	if c.Version != Version || c.Target != "" || c.Region != "us-west-2" || c.Count != 25 || c.Valid != 5000 || c.FastestNS != 154623 || c.FarthestM != 23194 ||
 		c.Chip != "36c68faf0a323d8f58e5f14faef1f59cfadbdc019b5884806182b06094310585" {
 		t.Errorf("%s, count %d, %d valid, %d ns, %d m, chip %s", c.Version, c.Count, c.Valid, c.FastestNS, c.FarthestM, c.Chip)
 	}

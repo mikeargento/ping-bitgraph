@@ -38,6 +38,10 @@ type Request struct {
 	TimeoutMS int    `json:"timeoutMs"`
 	Spin      bool   `json:"spin"`
 
+	// Landmarks are timed first, each for LandmarkRounds rounds, to show where the enclave is. See landmarks.go.
+	Landmarks      []LandmarkRequest `json:"landmarks,omitempty"`
+	LandmarkRounds int               `json:"landmarkRounds,omitempty"`
+
 	// GPU asks for an NVIDIA GPU to be timed, in place of a stand-in that holds a key. Chip is then empty, or names the
 	// one GPU that may answer, and Dial is where the GPU's host runs the rounds.
 	GPU *GPURequest `json:"gpu,omitempty"`
@@ -77,6 +81,10 @@ type Result struct {
 
 	GPU *GPUResult `json:"gpu,omitempty"` // for an NVIDIA GPU: its certificates and the exchange it signed
 
+	// The landmarks, timed before the chip, in the request's order. The chip's challenges were made from the TOT's
+	// number and from all of this.
+	Landmarks []Landmark `json:"landmarks,omitempty"`
+
 	// The stopwatch beside AWS's attested clock: the same stretch of time, read both ways. A slow stopwatch would make
 	// every distance too small. One attestation was made once the TOT was drawn, the other after the last round.
 	ClockCheckNS   int64  `json:"clockCheckNs,omitempty"`
@@ -94,17 +102,7 @@ func Farthest(ns int64) int64 { return (ns*KMPerMS + 999) / 1000 }
 // sums is what a file says about its rounds. For a stand-in, unless it signed the very challenges it was sent, there
 // is no distance. A GPU's rounds each stand alone: an answer that opens to its nonce came from the GPU.
 func (r *Result) sums() (valid int, ns, meters int64) {
-	for i := range r.Status {
-		if r.Status[i] == ping.OK {
-			if valid++; ns == 0 || r.NS[i] < ns {
-				ns = r.NS[i]
-			}
-		}
-	}
-	if r.GPU == nil && !r.TranscriptOK {
-		ns = 0
-	}
-	return valid, ns, Farthest(ns)
+	return legSums(r.Status, r.NS, r.GPU != nil || r.TranscriptOK)
 }
 
 // Test runs one test of one chip and makes one BitGraph of it. A test that fails is bound too, with the reason and no
@@ -130,6 +128,10 @@ func Test(l *bitgraph.Line, roots [][32]byte, req Request) (file []byte, receipt
 	if req.Rounds < 1 || req.Rounds > ping.MaxRounds || req.TimeoutMS < 1 || req.TimeoutMS > 10_000 {
 		return nil, nil, errors.New("rounds or timeout out of range")
 	}
+	marks, err := readLandmarks(req, chip)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	return l.Make(func(tot bitgraph.Hidden) ([]byte, error) {
 		r := Result{
@@ -144,7 +146,8 @@ func Test(l *bitgraph.Line, roots [][32]byte, req Request) (file []byte, receipt
 			return nil, err
 		}
 		start := sock.Now()
-		r.Problem = r.measure(addr, chip, tot.Nonce, req)
+		r.Landmarks = measureLandmarks(marks, tot.Nonce, req)
+		r.Problem = r.measure(addr, chip, chipSecret(tot.Nonce, r.Landmarks), req)
 		if r.AttestDoneB64, err = tot.Attest(doneData(tot.Hash)); err != nil {
 			return nil, err
 		}
@@ -157,18 +160,13 @@ func Test(l *bitgraph.Line, roots [][32]byte, req Request) (file []byte, receipt
 }
 
 func (r *Result) measure(addr sock.Addr, pinned []byte, secret [32]byte, req Request) (problem string) {
-	c, err := sock.Dial(addr, req.Spin)
-	if err != nil {
-		return "cannot connect: " + err.Error()
-	}
-	defer c.Close()
-	s, err := ping.Probe(c, ping.Config{Pinned: pinned, Rounds: req.Rounds, Timeout: time.Duration(req.TimeoutMS) * time.Millisecond, Secret: secret})
-	if err != nil {
-		return err.Error()
+	s, problem := probeKey(addr, pinned, secret, req.Rounds, time.Duration(req.TimeoutMS)*time.Millisecond, req.Spin)
+	if s == nil {
+		return problem
 	}
 	r.SessionID, r.Status, r.NS, r.Late = hex.EncodeToString(s.ID[:]), string(s.Status), s.NS, s.Late
 	r.Transcript, r.TranscriptSig, r.TranscriptOK = hex.EncodeToString(s.Transcript), hex.EncodeToString(s.TranscriptSig), s.TranscriptOK
-	return s.Problem
+	return problem
 }
 
 func clockSource() string {

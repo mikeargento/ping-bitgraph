@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 )
 
@@ -83,6 +84,26 @@ type Document struct {
 	Time     time.Time
 	PCR0     string
 	UserData []byte
+	Region   string // the AWS region its certificates name, such as "us-west-2"; empty if they name none
+}
+
+// region reads the AWS region out of a verified chain of certificates. The certificate AWS's root signs is a region's
+// own, named "<id>.<region>.aws.nitro-enclaves", so the region rests on the same root as the rest of the attestation.
+func region(chain []*x509.Certificate) string {
+	if len(chain) < 3 {
+		return ""
+	}
+	name, ok := strings.CutSuffix(chain[len(chain)-2].Subject.CommonName, ".aws.nitro-enclaves")
+	if !ok {
+		return ""
+	}
+	name = name[strings.LastIndex(name, ".")+1:]
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' {
+			return ""
+		}
+	}
+	return name
 }
 
 // Verify checks an attestation's signature and its certificates, at the time it names, up to the root certificate whose
@@ -145,9 +166,11 @@ func Verify(doc []byte, root string) (*Document, error) {
 		}
 		roots.AddCert(cert)
 	}
-	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, CurrentTime: out.Time, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+	chains, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, CurrentTime: out.Time, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	if err != nil {
 		return nil, err
 	}
+	out.Region = region(chains[0])
 	key, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 	if !ok {
 		return nil, errors.New("the certificate's key is not ECDSA")

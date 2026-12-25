@@ -34,6 +34,9 @@ host check     [-pcr0 HEX] [-chip KEY] RESULT.json   check one result with its r
 host report    [-pcr0 HEX] RESULT.json ...
 host try-session, host try-rounds                TEST ONLY: the timer's code against the DBLV experiments' mock GPU
 host try-capture -gpu FOLDER CAPTURE.txt         reads a GPU's certificates out of a session its driver logged, and checks them
+Either takes -landmarks FILE [-landmark-rounds N]: landmarks are timed first, and show where the enclave is. The file
+is a list kept here or published: [{"name": "NAME", "key": "KEY", "dial": "ADDR", "place": "WHERE IT IS"}]. The enclave
+is sent each key and address. check and report take the same file, to call each landmark by its name.
 CHIP is -chip KEY -dial ADDR, or -chips FILE -target NAME for a chip listed in a file kept here:
 {"NAME": {"key": "KEY", "dial": "ADDR"}}. The enclave is sent the key and the address, never the name.
 For an NVIDIA GPU, CHIP is -gpu FOLDER -session ADDR -dial ADDR [-channel N] [-chip HASH]: the folder holds NVIDIA's
@@ -179,6 +182,7 @@ type runFlags struct {
 	req           result.Request
 	gpu, session  *string
 	channel       *uint
+	landmarks     *string
 	chips, target *string
 	n             *int
 	out           *string
@@ -191,6 +195,8 @@ func newRunFlags(name, chips string) *runFlags {
 	f.gpu = f.String("gpu", "", "for an NVIDIA GPU: the folder of its family's certificates")
 	f.session = f.String("session", "", "for an NVIDIA GPU: the relay in its host")
 	f.channel = f.Uint("channel", 8, "for an NVIDIA GPU: the channel whose key the host is not given")
+	f.landmarks = f.String("landmarks", "", "a list of landmarks to time first: where the enclave is")
+	f.IntVar(&f.req.LandmarkRounds, "landmark-rounds", 0, "rounds for each landmark; 500 if there are landmarks")
 	f.chips = f.String("chips", chips, "a list of chips kept on this computer")
 	f.target = f.String("target", "", "a chip's name in that list")
 	f.IntVar(&f.req.Rounds, "rounds", 5000, "")
@@ -201,11 +207,41 @@ func newRunFlags(name, chips string) *runFlags {
 	return f
 }
 
+// mark is one line of a list of landmarks: a key, where to reach it, and what a reader may call it. The place is the
+// list's own claim. The enclave is told the key and the address and nothing else.
+type mark struct {
+	Name, Key, Dial, Place string
+}
+
+func loadLandmarks(path string) ([]mark, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var marks []mark
+	if err := json.Unmarshal(b, &marks); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return marks, nil
+}
+
 // receiptPath is where a file's BitGraph is kept: beside it, under its whole name.
 func receiptPath(path string) string { return path + ".bitgraph.json" }
 
 // chip fills in the request's key and address from the list, when the chip was given by name.
 func (f *runFlags) chip() error {
+	if *f.landmarks != "" {
+		marks, err := loadLandmarks(*f.landmarks)
+		if err != nil {
+			return err
+		}
+		for _, m := range marks {
+			f.req.Landmarks = append(f.req.Landmarks, result.LandmarkRequest{Key: m.Key, Dial: m.Dial})
+		}
+		if f.req.LandmarkRounds == 0 {
+			f.req.LandmarkRounds = 500
+		}
+	}
 	if *f.gpu != "" {
 		g := &result.GPURequest{Session: *f.session, Channel: uint32(*f.channel)}
 		for i, name := range []string{"l1.der", "l2.der", "l3.der"} {
@@ -300,7 +336,7 @@ func ask(addr sock.Addr, req result.Request) (out result.Answer, err error) {
 	if err := c.Write(append(b, '\n')); err != nil {
 		return out, err
 	}
-	limit := time.Minute + time.Duration(req.Rounds*req.TimeoutMS*2)*time.Millisecond
+	limit := time.Minute + time.Duration((req.Rounds+len(req.Landmarks)*req.LandmarkRounds)*req.TimeoutMS*2)*time.Millisecond
 	c.SetWait(time.Second)
 	var size [4]byte
 	if err := c.ReadFull(size[:], limit); err != nil {

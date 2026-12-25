@@ -42,8 +42,19 @@ func Check(file, receipt []byte, rules bitgraph.Rules, roots [][32]byte) (*Check
 	if valid, ns, meters := r.sums(); r.Valid != valid || r.FastestNS != ns || r.FarthestM != meters {
 		return nil, errors.New("the time given is not the fastest round's")
 	}
+	// The landmarks come first, and the chip's challenges were made from what they showed.
+	if r.Version != Version && len(r.Landmarks) != 0 {
+		return nil, errors.New("not a ping result")
+	}
+	if err := checkLandmarks(r.Landmarks, c.Nonce); err != nil {
+		return nil, err
+	}
+	if seenAsLandmark(r.Landmarks, r.Chip) {
+		return nil, errors.New("the chip is named as its own landmark")
+	}
+	secret := chipSecret(c.Nonce, r.Landmarks)
 	if r.GPU != nil {
-		if err := r.checkGPU(c, roots); err != nil {
+		if err := r.checkGPU(c, secret, roots); err != nil {
 			return nil, err
 		}
 	} else if r.TranscriptOK {
@@ -54,8 +65,8 @@ func Check(file, receipt []byte, rules bitgraph.Rules, roots [][32]byte) (*Check
 		if !ok1 || !ok2 || len(r.NS) == 0 {
 			return nil, errors.New("the session is incomplete")
 		}
-		if !bytes.Equal(ping.Transcript(c.Nonce, id, uint32(r.Rounds)), sum) {
-			return nil, errors.New("the challenges were not made from this TOT")
+		if !bytes.Equal(ping.Transcript(secret, id, uint32(r.Rounds)), sum) {
+			return nil, errors.New("the challenges were not made from this TOT and these landmarks")
 		}
 		if !ping.CheckTranscript(chip[:], id, uint32(r.Rounds), sum, sig) {
 			return nil, errors.New("the chip did not sign these challenges")
@@ -86,6 +97,15 @@ func Check(file, receipt []byte, rules bitgraph.Rules, roots [][32]byte) (*Check
 		return nil, errors.New("the stopwatch ran slow against AWS's clock")
 	}
 	return c, nil
+}
+
+func seenAsLandmark(landmarks []Landmark, chip string) bool {
+	for _, l := range landmarks {
+		if l.Key == chip {
+			return true
+		}
+	}
+	return false
 }
 
 func hex32(s string) (out [32]byte, ok bool) {

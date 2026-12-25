@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -173,7 +174,7 @@ func TestBadRequestTakesNoCount(t *testing.T) {
 			t.Errorf("%s: read", line)
 		}
 	}
-	if q, err := ParseRequest(marshal(t, good)); err != nil || q != good {
+	if q, err := ParseRequest(marshal(t, good)); err != nil || !reflect.DeepEqual(q, good) {
 		t.Fatal(q, err)
 	}
 	file, receipt := b.test(t, cfg, "chip")
