@@ -1,5 +1,7 @@
 # Ping timing
 
+The page, with real receipts checked in the reader's browser: https://bitgraph.ing/ping
+
 How tightly can a program inside an AWS Nitro enclave time a round trip to another machine? A signal cannot beat light,
 so the fastest round trip puts a ceiling on how far away the other machine is.
 
