@@ -68,12 +68,13 @@ which `host check` prints. It rests on AWS. The landmarks rest on the list. They
 ## Two kinds of chip
 
 **A stand-in with a key.** An ordinary machine holding an Ed25519 key answers the pings. It shows what the enclave and
-the receipt do, and it is what has run on AWS. It proves nothing about a chip.
+the receipt do. It proves nothing about a chip.
 
-**An NVIDIA GPU.** Written, and tried on 2026-12-24 against the DBLV experiments' own programs (`aws/sim.sh`): their
-mock GPU, which is DMTF's responder set up as NVIDIA's driver requires, their relay with NVIDIA's driver code in it, and
-their simulated GPU. Both ends derived the same keys, the driver's code took the key package, and 2,000 rounds checked.
-It has not yet met NVIDIA's firmware. The enclave takes the timer's place in the DBLV experiments
+**An NVIDIA GPU.** Tried on 2026-12-24 against the DBLV experiments' own programs (`aws/sim.sh`): their mock GPU,
+which is DMTF's responder set up as NVIDIA's driver requires, their relay with NVIDIA's driver code in it, and their
+simulated GPU. Then, on 2026-12-25, run against a real one: an RTX PRO 6000 Blackwell Server Edition in confidential
+mode, in a rented VM in Finland, timed from enclaves in AWS Stockholm and AWS Oregon ("A real GPU", below). The enclave
+takes the timer's place in the DBLV experiments
 (github.com/Bill-Foster-Illinois/dblv-blackwell), whose GPU side is used as it is:
 
 1. **The session.** The enclave runs NVIDIA's start-up session (SPDM 1.1) with the GPU itself, through a relay in the
@@ -92,7 +93,8 @@ GPU signed after the TOT was drawn. The rounds rest on the enclave's word, as it
 
 Blackwell only. The image holds the hash of one root, NVIDIA's "Device Identity CA" (`result.NvidiaRoots`), read from
 the public source of NVIDIA's driver. Go's parser reads that root and all sixteen family and chip certificates in the
-driver's release 620.85.02, and each chain of three checks. A GPU's own two certificates have not been read yet.
+driver's release 620.85.02, and each chain of three checks. A real GPU's own two certificates were read on 2026-12-25
+and led to that root.
 
 | Package | What it is |
 |---|---|
@@ -222,7 +224,7 @@ removes everything.
 |---|---|
 | `aws/run.sh` | Builds the image and starts the enclave, and only then has each stand-in make its key. Runs every measurement and the hostile cases with stand-ins, then tests with two of the machines as landmarks, and writes `runs/aws-…/report.md` |
 | `aws/sim.sh` | Builds the DBLV experiments on the Ubuntu machine as their own guide says, runs their own tests, and then `aws/sim-tests.sh`: this code against their mock GPU, their relay with NVIDIA's driver code in it, and their simulated GPU |
-| `aws/gpu.sh` | Times a real GPU on a rented confidential GPU VM. Not yet run on a GPU |
+| `aws/gpu.sh` | Times a real GPU on a rented confidential GPU VM, with landmarks first if asked. Run on 2026-12-25 |
 
 ## Timing a real GPU
 
@@ -245,11 +247,51 @@ region nearest the GPU.
 
 Each round crosses the network between the enclave and the GPU, so the distance a receipt shows is at least that far.
 
+## A real GPU
+
+On 2026-12-25 (UTC) the image below timed an RTX PRO 6000 Blackwell Server Edition in confidential mode, in a VM rented
+in Finland with NVIDIA's driver 595.112.07. The GPU's side was the DBLV experiments' own programs at their commit
+43e657b.
+
+| Enclave | Rounds valid | Fastest round | The GPU was at most |
+|---|---|---|---|
+| AWS Oregon | 300 of 300 | 160.2 ms | 24,025 km from the enclave |
+| AWS Stockholm | 2,000 of 2,000 | 9.43 ms | 1,415 km from the enclave |
+| AWS Stockholm, two landmarks first | 2,000 of 2,000 | 9.58 ms | 1,438 km from the enclave |
+
+In each test the GPU signed an exchange that held 32 bytes made from the hidden TOT, its certificates led to NVIDIA's
+root, the experiments' relay logged that the host took the key package with one key withheld, and every answer came
+back sealed with the key the host never had. `host check` accepted each result and its receipt, and read the region
+from AWS's certificates: `us-west-2`, then `eu-north-1`.
+
+- **The distances are the network's.** By the experiments' own runner the GPU answered in 2.3 microseconds at best. The
+  rest of a round is the path between the enclave and the GPU's machine: 9.7 ms from Stockholm by `ping`. A tight
+  distance needs the enclave near the chip.
+- **With landmarks first,** one receipt held the enclave's distance from two landmarks and the GPU's from the enclave,
+  and the 32 bytes the GPU signed were made from the TOT and from what the landmarks showed. The landmarks were two of
+  the experiment's own machines, so they say nothing about a place. The run shows the mechanism with a real GPU.
+- **The session holds across a network,** from Oregon too, at 170 ms a round trip.
+- **One fault was found, outside the enclave.** The first test's rounds never started: the relay on the GPU's machine
+  gave up because the GPU's runner starts some seconds after the session. The relay now waits. The image is the same.
+- **Not run on the real GPU:** a host that answers for it, runs another channel or repeats a counter value. Those were
+  refused against the simulator and the stand-in GPU.
+
+The results hold that GPU's certificates and are not in this repository.
+
 ## Images
 
-**This code, with landmarks,** has not run on AWS yet, so it has no fingerprint here. Its program `cmd/enclave` has the
-SHA-256 `9310d0cab5afdefcd4b282520304e611b705445dda63b16405135a98b6e90201`, built as below. `go test` and `./local.sh`
-pass, and `aws/run.sh` is its test on Nitro.
+**The image that times landmarks first** ran in AWS Oregon and AWS Stockholm on 2026-12-25, from commit 157069f, and
+has the fingerprint
+
+`PCR0 8632a53c9882a60afd36c184aff5ada3eea188440b0c5f29cd57c391f94b469bba3b7a778e59ba0a421308dba0e72875`
+
+It is the one program `cmd/enclave`, whose SHA-256 is
+`9310d0cab5afdefcd4b282520304e611b705445dda63b16405135a98b6e90201`. It was built on each region's parent, as below, and
+came to this fingerprint both times. With stand-ins for chips it made 29 receipts in Oregon, counts 1 to 58, and 17 in
+Stockholm, counts 1 to 34, with none missing: the measurements, the hostile relays, tests with two landmarks first, and
+a relay that changed one landmark's challenges, which cost that landmark its distance and nothing else.
+`internal/result/testdata/ping-landmarks.json` is one of Oregon's, with its receipt beside it, and `go test` checks the
+two up to AWS's root certificate. It is the image that timed the real GPU.
 
 **The image for any chip, before landmarks,** ran in AWS Oregon on 2026-12-24, from commit 361b20c, and has the fingerprint
 
@@ -259,10 +301,11 @@ It is the one program `cmd/enclave`, whose SHA-256 is
 `60b07d58124980d2863459339cd5824b555234baa9b916f768e6afb00d17a596`. With stand-ins for chips it made 325 receipts in
 one line, counts 1 to 650, with none missing: the measurements and hostile cases of `aws/run.sh`, then 300 short tests
 one after another. `internal/result/testdata/ping3.json` is one of them, with its receipt beside it, and `go test`
-checks the two up to AWS's root certificate. The image holds the hash of NVIDIA's root, and has not met a GPU.
+checks the two up to AWS's root certificate.
 
-**Rebuilding one.** For that image, the program built on macOS and the program built on Ubuntu 24.04 were the same, byte for byte, and
-an image built from each had this fingerprint.
+**Rebuilding one.** For the image for any chip, the program built on macOS and the program built on Ubuntu 24.04 were
+the same, byte for byte, and an image built from each had its fingerprint. The image that times landmarks first was
+built twice from one program, on a parent in each region, and had one fingerprint.
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o enclave ./cmd/enclave

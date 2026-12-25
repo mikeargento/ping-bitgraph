@@ -76,3 +76,45 @@ func TestRealReceiptOfAnyChip(t *testing.T) {
 		t.Error("another chip's key was accepted")
 	}
 }
+
+// landmarksPCR0 is the fingerprint of the image that times landmarks first. It made testdata/ping-landmarks.json at
+// AWS on 2026-12-25, and timed a real GPU the same night.
+const landmarksPCR0 = "8632a53c9882a60afd36c184aff5ada3eea188440b0c5f29cd57c391f94b469bba3b7a778e59ba0a421308dba0e72875"
+
+// A receipt from real hardware with two landmarks before the chip: each distance, and the chip's challenges made from
+// the TOT and from what the landmarks showed.
+func TestRealReceiptWithLandmarks(t *testing.T) {
+	read := func(name string) []byte {
+		b, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	file, receipt := read("ping-landmarks.json"), read("ping-landmarks.json.bitgraph.json")
+	rules := bitgraph.Rules{PCR0: landmarksPCR0}
+	c, err := Check(file, receipt, rules, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Count != 49 || c.Region != "us-west-2" || c.Valid != 5000 || c.FastestNS != 328956 || c.FarthestM != 49344 || len(c.Landmarks) != 2 ||
+		c.Chip != "7c6219285a1e957d915c245fb7e2e13d68f862b7012b074d4041f4eb03fbcd9b" {
+		t.Fatalf("count %d, %s, %d valid, %d ns, %d m, %d landmarks", c.Count, c.Region, c.Valid, c.FastestNS, c.FarthestM, len(c.Landmarks))
+	}
+	for i, want := range []Landmark{
+		{Key: "942d4b4a1559e6a4956a68889e5a80e7af44d45826ce32b57814e099560b8881", Valid: 1000, FastestNS: 94546, FarthestM: 14182},
+		{Key: "114102c2fad4b4a508475bc91f4a3c84079ced58525ade3b8f26419e0092ca32", Valid: 1000, FastestNS: 655712, FarthestM: 98357},
+	} {
+		if l := c.Landmarks[i]; l.Key != want.Key || l.Valid != want.Valid || l.FastestNS != want.FastestNS || l.FarthestM != want.FarthestM || !l.TranscriptOK {
+			t.Errorf("landmark %d: %s, %d valid, %d ns, %d m", i+1, l.Key, l.Valid, l.FastestNS, l.FarthestM)
+		}
+	}
+	// A landmark said to be nearer, and the same file with no landmarks: neither is this receipt's file.
+	nearer := bytes.Replace(file, []byte(`"farthestM":98357`), []byte(`"farthestM":1000`), 1)
+	if _, err := Check(nearer, receipt, rules, nil); err == nil || bytes.Equal(nearer, file) {
+		t.Error("a nearer landmark was accepted")
+	}
+	if _, err := Check(file, receipt, bitgraph.Rules{PCR0: anyChipPCR0}, nil); err == nil {
+		t.Error("taken for the earlier image's")
+	}
+}

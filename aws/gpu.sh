@@ -14,7 +14,10 @@
 # The GPU's side is the DBLV experiments' own, github.com/Bill-Foster-Illinois/dblv-blackwell, at the commit this code
 # was written against: its patched driver, its relay and its runner. Nothing of it runs on this computer.
 #
-# NOT YET RUN ON A GPU. Checked for syntax, and its parts against the experiments' mock GPU and simulator (aws/sim.sh).
+# Run on 2026-12-25 against an RTX PRO 6000 Blackwell on Verda with driver 595.112.07. There the experiments'
+# sentry/build.sh stopped on its last program, a comparison tool that this driver's header does not fit, which ended
+# prepare-vm.sh early: the runner, the shared-memory module and the file that holds NVIDIA's driver back were then
+# made by hand, as the last lines of prepare-vm.sh do.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 COMMIT=43e657b0376283b62b6e778e1af1a480e5392741 KEY=keys/ssh
