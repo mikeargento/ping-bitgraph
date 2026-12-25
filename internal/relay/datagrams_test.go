@@ -73,3 +73,87 @@ func datagrams(t *testing.T, spin bool) {
 		}
 	}
 }
+
+// The far end may start late, as a GPU's runner does. Messages sent while nobody listens are lost, the relay stays up,
+// and the first one sent after the far end starts gets its answer.
+func TestDatagramsToNobodyYet(t *testing.T) {
+	t.Run("wait", func(t *testing.T) { nobodyYet(t, false) })
+	t.Run("spin", func(t *testing.T) { nobodyYet(t, true) })
+}
+
+func nobodyYet(t *testing.T, spin bool) {
+	const size = 112
+	// A port that is free now, and taken again later.
+	hold, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := hold.LocalAddr().(*net.UDPAddr).Port
+	hold.Close()
+
+	l, err := sock.Listen(sock.Addr{IP: [4]byte{127, 0, 0, 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ended := make(chan error, 1)
+	go func() {
+		near, err := l.Accept(spin)
+		if err != nil {
+			ended <- err
+			return
+		}
+		ended <- Datagrams(near, sock.Addr{IP: [4]byte{127, 0, 0, 1}, Port: uint32(port)}, size, spin)
+		near.Close()
+	}()
+	c, err := sock.Dial(sock.Addr{IP: [4]byte{127, 0, 0, 1}, Port: uint32(l.Port())}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetWait(100 * time.Millisecond)
+	msg := bytes.Repeat([]byte{7}, size)
+	for i := 0; i < 5; i++ { // nobody is there: each is refused
+		if err := c.Write(msg); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case err := <-ended:
+		t.Fatalf("the relay gave up while nobody listened: %v", err)
+	default:
+	}
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	if err != nil {
+		t.Skip("the port was taken by another program")
+	}
+	defer udp.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := udp.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			buf[0] = 9
+			udp.WriteToUDP(buf[:n], from)
+		}
+	}()
+	got := make([]byte, size)
+	for try := 0; ; try++ {
+		if err := c.Write(msg); err != nil {
+			t.Fatal(err)
+		}
+		have := 0
+		if err := c.ReadUpTo(got, &have, sock.Now()+int64(200*time.Millisecond)); err == nil {
+			break
+		}
+		if try == 20 {
+			t.Fatal("no answer after the far end started")
+		}
+	}
+	if got[0] != 9 || got[1] != 7 {
+		t.Fatalf("answer %x", got[:4])
+	}
+}

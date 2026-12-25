@@ -74,6 +74,16 @@ run)
     for port in 7301 7302; do timeout 5 bash -c \"exec 3<>/dev/tcp/$GPU/\$port\" || { echo \"the parent cannot reach the GPU VM on port \$port\"; exit 1; }; done
     nitro-cli describe-enclaves | grep -q RUNNING || { echo 'no enclave is running on the parent: run aws/run.sh first'; exit 1; }"
   echo "   both ports reached. Nothing has touched the GPU yet."
+  # LANDMARKS=OTHER_ZONE_ADDRESS times two landmarks first, as aws/run.sh left them: the parent's own responder, and
+  # the other zone's through a relay. Few rounds each, because the GPU gives up if its session starts seconds late.
+  marks=""
+  if [ -n "${LANDMARKS:-}" ]; then
+    parent "nohup ./host responder -listen vsock:any:7100 -spin < /dev/null > /dev/null 2>&1 &
+      nohup ./host relay -listen vsock:any:7102 -dial tcp:$LANDMARKS:7001 -spin < /dev/null > /dev/null 2>&1 &
+      sleep 0.5; test -s landmarks.json"
+    scp -q "${OPTS[@]}" "ec2-user@$PARENT:landmarks.json" "$OUT/landmarks.json"
+    marks="-landmarks landmarks.json -landmark-rounds ${LANDMARK_ROUNDS:-200}"
+  fi
 
   echo "== the GPU's relay program and the patched driver; the enclave's test starts the moment the driver waits"
   gpu 'set -e; . /root/dblv-blackwell/scripts/gpu/common.sh
@@ -84,7 +94,7 @@ run)
     for _ in $(seq 1 60000); do [ -e /dev/nvidia-spdm-relay ] && break; sleep 0.01; done
     [ -e /dev/nvidia-spdm-relay ] && echo "the driver waits for a session"'
   # On Verda's image the GPU gives up if its session starts 3 to 5 seconds late.
-  parent "./host run -gpu gpu-profile -session vsock:3:7111 -dial vsock:3:7112 -channel $CHANNEL -rounds $ROUNDS -timeout 1000 -spin -out runs/gpu" > "$OUT/run.txt" 2>&1 &
+  parent "./host run -gpu gpu-profile -session vsock:3:7111 -dial vsock:3:7112 -channel $CHANNEL -rounds $ROUNDS -timeout 1000 -spin $marks -out runs/gpu" > "$OUT/run.txt" 2>&1 &
   asked=$!
 
   echo "== once the GPU has started: ready state, clocks, and the runner for the rounds"
@@ -103,7 +113,7 @@ run)
   echo "== the result and its receipt"
   scp -q -r "${OPTS[@]}" "ec2-user@$PARENT:runs/gpu" "$OUT/results"
   gpu 'tail -4 /root/ping-runs/latest/relayd.log' > "$OUT/relayd.txt" 2>&1 || true
-  for f in "$OUT"/results/run-gpu-*[0-9].json; do go run ./cmd/host check -pcr0 "$PCR0" "$f"; done
+  for f in "$OUT"/results/run-gpu-*[0-9].json; do go run ./cmd/host check -pcr0 "$PCR0" ${LANDMARKS:+-landmarks "$OUT/landmarks.json"} "$f"; done
   echo "The results hold the GPU's certificates. Decide before publishing them."
   ;;
 *) echo "usage: aws/gpu.sh prepare|certificates|run ..." >&2; exit 2 ;;

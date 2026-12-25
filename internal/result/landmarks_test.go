@@ -2,6 +2,8 @@ package result
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -264,5 +266,32 @@ func TestGPUAfterLandmarks(t *testing.T) {
 	}
 	if _, err := Check(file2, marshal(t, receipt2), b.rules, y.roots); err == nil || !strings.Contains(err.Error(), "not made from this TOT") {
 		t.Fatalf("a GPU's result with a landmark left out: %v", err)
+	}
+}
+
+// PING_FIXTURES is a folder to write one test with landmarks into, with what a checker in another language needs to
+// check it: the result, its receipt, the stand-in hardware's root and the image's fingerprint. The result holds two
+// landmarks that answer and one that is not there.
+func TestLandmarkFixture(t *testing.T) {
+	dir := os.Getenv("PING_FIXTURES")
+	if dir == "" {
+		t.Skip("PING_FIXTURES is not set")
+	}
+	b := newBench(t)
+	req, _, _ := marked(t)
+	nowhere := chips(t)["nowhere"]
+	req.Landmarks = append(req.Landmarks, LandmarkRequest{Key: nowhere.Key, Dial: nowhere.Dial})
+	file, r, err := Test(b.line, nil, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := marshal(t, r)
+	b.must(t, file, receipt)
+	for name, content := range map[string][]byte{
+		"landmarks.json": file, "landmarks.json.bitgraph.json": receipt, "root.der": b.hw.Root, "pcr0.txt": []byte(b.rules.PCR0),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

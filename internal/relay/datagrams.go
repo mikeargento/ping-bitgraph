@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"syscall"
 	"time"
 
 	"pingtiming/internal/sock"
@@ -12,6 +13,9 @@ import (
 //
 // With spin, one thread watches both sides and never sleeps, as Carry does. Like every relay here it is untrusted and
 // holds no key. It returns when the stream ends.
+//
+// Nobody may be listening on the UDP side yet: a GPU's runner starts some seconds after the GPU does, and the timer
+// asks again until it answers. So a datagram that is refused is dropped, and the relay goes on.
 func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool) error {
 	far, err := sock.DialUDP(peer, spin)
 	if err != nil {
@@ -27,12 +31,12 @@ func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool) error {
 				return ended(err)
 			}
 			if have += n; have == size {
-				if err := far.Write(out); err != nil {
+				if err := far.Write(out); err != nil && !refused(err) {
 					return err
 				}
 				have = 0
 			}
-			if n, err = far.ReadSome(in); err != nil {
+			if n, err = far.ReadSome(in); err != nil && !refused(err) {
 				return err
 			}
 			if n == size {
@@ -57,6 +61,9 @@ func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool) error {
 			default:
 			}
 			n, err := far.ReadSome(in)
+			if refused(err) {
+				continue
+			}
 			if err != nil || (n == size && near.Write(in[:n]) != nil) {
 				return
 			}
@@ -71,8 +78,11 @@ func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool) error {
 				return ended(err)
 			}
 		}
-		if err := far.Write(out); err != nil {
+		if err := far.Write(out); err != nil && !refused(err) {
 			return err
 		}
 	}
 }
+
+// refused says a UDP socket was told that nobody listens on the other port. The next datagram may find somebody.
+func refused(err error) bool { return err == syscall.ECONNREFUSED }
