@@ -16,7 +16,10 @@ import (
 //
 // Nobody may be listening on the UDP side yet: a GPU's runner starts some seconds after the GPU does, and the timer
 // asks again until it answers. So a datagram that is refused is dropped, and the relay goes on.
-func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool) error {
+//
+// turn, if given, may change each message from the UDP side before it goes into the stream. It is how a test plays a
+// host that is not honest about what its GPU said.
+func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool, turn func([]byte)) error {
 	far, err := sock.DialUDP(peer, spin)
 	if err != nil {
 		return err
@@ -40,6 +43,9 @@ func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool) error {
 				return err
 			}
 			if n == size {
+				if turn != nil {
+					turn(in[:n])
+				}
 				if err := near.Write(in[:n]); err != nil {
 					return ended(err)
 				}
@@ -64,8 +70,16 @@ func Datagrams(near *sock.Conn, peer sock.Addr, size int, spin bool) error {
 			if refused(err) {
 				continue
 			}
-			if err != nil || (n == size && near.Write(in[:n]) != nil) {
+			if err != nil {
 				return
+			}
+			if n == size {
+				if turn != nil {
+					turn(in[:n])
+				}
+				if near.Write(in[:n]) != nil {
+					return
+				}
 			}
 		}
 	}()

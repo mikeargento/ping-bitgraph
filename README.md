@@ -226,7 +226,7 @@ removes everything.
 |---|---|
 | `aws/run.sh` | Builds the image and starts the enclave, and only then has each stand-in make its key. Runs every measurement and the hostile cases with stand-ins, then tests with two of the machines as landmarks, and writes `runs/aws-…/report.md` |
 | `aws/sim.sh` | Builds the DBLV experiments on the Ubuntu machine as their own guide says, runs their own tests, and then `aws/sim-tests.sh`: this code against their mock GPU, their relay with NVIDIA's driver code in it, and their simulated GPU |
-| `aws/gpu.sh` | Times a real GPU on a rented confidential GPU VM, with landmarks first if asked. Run on 2026-12-25 |
+| `aws/gpu.sh` | Times a real GPU on a rented confidential GPU VM, with landmarks first if asked, or with a host that cheats (`CHEAT=`, `GATE_CHANNEL=`). Run on 2026-12-25 and 2026-12-26 |
 
 ## Timing a real GPU
 
@@ -275,8 +275,29 @@ from AWS's certificates: `us-west-2`, then `eu-north-1`.
 - **The session holds across a network,** from Oregon too, at 170 ms a round trip.
 - **One fault was found, outside the enclave.** The first test's rounds never started: the relay on the GPU's machine
   gave up because the GPU's runner starts some seconds after the session. The relay now waits. The image is the same.
-- **Not run on the real GPU:** a host that answers for it, runs another channel or repeats a counter value. Those were
-  refused against the simulator and the stand-in GPU.
+### A host that is not honest, on the real GPU
+
+On 2026-12-26 (UTC) the same image, from AWS Stockholm, timed the same kind of GPU in the same place again: first an
+honest test, then four with a host that cheats. The GPU and its runner were the real ones each time. The cheat sat in
+the relay on the GPU's own machine (`host relay -udp … -cheat`), which is outside the enclave, or in how the runner
+was started. Each test began from a fresh start of the VM.
+
+| The host | Rounds valid | What the receipt says |
+|---|---|---|
+| Honest | 300 of 300 | Fastest round 8.62 ms, at most 1,293 km |
+| Puts an answer of its own in place of each of the GPU's (`-cheat guess`) | 0 of 100 | No distance |
+| Answers each round with the GPU's answer to the round before (`-cheat replay`) | 1 of 100 | Round 1 alone, which was honest |
+| Names the counter value of the round before, from round 2 on (`-cheat same-iv`) | 1 of 30 | Round 1 alone. The enclave sealed nothing for a value it had sealed for |
+| Runs the rounds on the next channel of the driver's pool, whose key it holds (`--channel-index 1`) | 0 of 30 | No distance: no answer to round 1 |
+
+- In all five the session opened with the GPU itself, its certificates led to NVIDIA's root, and the host took the key
+  package with channel 8's key withheld. The ten counts are one line, 35 to 44, with none missing: a test that shows a
+  cheat takes its two counts like any other.
+- **With its own answers,** the GPU's runner logged all 100 rounds answered and none flagged. None of what reached the
+  enclave opened with the key the host never had.
+- **On the other channel,** the runner logged no answer for round 1, and the kernel log of the GPU's machine showed
+  NVIDIA's error 71 on a channel and then 154, "Node Reboot Required". The nonce was sealed for channel 8.
+- `host check` accepted each result with its receipt. The first cheat's result, edited to say 100 of 100, was refused.
 
 The results hold that GPU's certificates and are not in this repository.
 

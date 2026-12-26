@@ -134,13 +134,17 @@ func relayCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		log.Printf("relay %s to udp %s, spin %v", *at, *udp, *spin)
+		if _, err := relay.HostCheat(*cheat); err != nil {
+			return err
+		}
+		log.Printf("relay %s to udp %s, spin %v, cheat %q", *at, *udp, *spin, *cheat)
 		for {
 			near, err := l.Accept(*spin)
 			if err != nil {
 				return err
 			}
-			if err := relay.Datagrams(near, peer, nvping.MessageSize, *spin); err != nil {
+			turn, _ := relay.HostCheat(*cheat) // a new one for each run: it remembers the round before
+			if err := relay.Datagrams(near, peer, nvping.MessageSize, *spin, turn); err != nil {
 				log.Print(err)
 			}
 			near.Close()

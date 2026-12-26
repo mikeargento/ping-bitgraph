@@ -45,7 +45,7 @@ func datagrams(t *testing.T, spin bool) {
 	go func() {
 		if near, err := l.Accept(spin); err == nil {
 			peer := sock.Addr{IP: [4]byte{127, 0, 0, 1}, Port: uint32(udp.LocalAddr().(*net.UDPAddr).Port)}
-			Datagrams(near, peer, size, spin)
+			Datagrams(near, peer, size, spin, nil)
 			near.Close()
 		}
 	}()
@@ -103,7 +103,7 @@ func nobodyYet(t *testing.T, spin bool) {
 			ended <- err
 			return
 		}
-		ended <- Datagrams(near, sock.Addr{IP: [4]byte{127, 0, 0, 1}, Port: uint32(port)}, size, spin)
+		ended <- Datagrams(near, sock.Addr{IP: [4]byte{127, 0, 0, 1}, Port: uint32(port)}, size, spin, nil)
 		near.Close()
 	}()
 	c, err := sock.Dial(sock.Addr{IP: [4]byte{127, 0, 0, 1}, Port: uint32(l.Port())}, false)

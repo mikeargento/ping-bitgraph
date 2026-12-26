@@ -66,10 +66,12 @@ run)
   scp -q "${OPTS[@]}" bin/linux/host "root@$GPU:/root/host"
 
   echo "== relays: the enclave's two streams, from the parent to the GPU VM"
+  # CHEAT=guess|replay|same-iv makes the relay on the GPU VM a host that is not honest about what its GPU said.
+  # GATE_CHANNEL=N has the GPU's runner run its rounds on another of its channels than the one the timer seals for.
   # On the GPU VM: the session's stream to the relay program, and the rounds' stream to the runner's UDP port.
   gpu "pkill -x host || true; sleep 0.3
     nohup /root/host relay -listen tcp:0.0.0.0:7301 -dial tcp:127.0.0.1:2324 < /dev/null > /root/relay-session.log 2>&1 &
-    nohup /root/host relay -listen tcp:0.0.0.0:7302 -udp 127.0.0.1:2325 -spin < /dev/null > /root/relay-rounds.log 2>&1 &
+    nohup /root/host relay -listen tcp:0.0.0.0:7302 -udp 127.0.0.1:2325 -spin ${CHEAT:+-cheat $CHEAT} < /dev/null > /root/relay-rounds.log 2>&1 &
     sleep 0.5"
   parent "nohup ./host relay -listen vsock:any:7111 -dial tcp:$GPU:7301 < /dev/null > relay-session.log 2>&1 &
     nohup ./host relay -listen vsock:any:7112 -dial tcp:$GPU:7302 -spin < /dev/null > relay-rounds.log 2>&1 &
@@ -97,7 +99,7 @@ run)
     for _ in $(seq 1 60000); do [ -e /dev/nvidia-spdm-relay ] && break; sleep 0.01; done
     [ -e /dev/nvidia-spdm-relay ] && echo "the driver waits for a session"'
   # On Verda's image the GPU gives up if its session starts 3 to 5 seconds late.
-  parent "./host run -gpu gpu-profile -session vsock:3:7111 -dial vsock:3:7112 -channel $CHANNEL -rounds $ROUNDS -timeout 1000 -spin $marks -out runs/gpu" > "$OUT/run.txt" 2>&1 &
+  parent "./host run -gpu gpu-profile -session vsock:3:7111 -dial vsock:3:7112 -channel $CHANNEL -rounds $ROUNDS -timeout ${TIMEOUT:-1000} -spin $marks -out runs/gpu" > "$OUT/run.txt" 2>&1 &
   asked=$!
 
   echo "== once the GPU has started: ready state, clocks, and the runner for the rounds"
@@ -106,7 +108,7 @@ run)
     nvidia-smi conf-compute -srs 1 > /dev/null; nvidia-smi conf-compute -grs
     nvidia-smi -lgc "$GPU_CLOCK,$GPU_CLOCK" | tail -1; nvidia-smi -lmc "$MEM_CLOCK,$MEM_CLOCK" | tail -1
     dmesg | grep "keyed without" | cut -c1-200 || true
-    timeout 300 "$gate/dblv_gate" --mode doorbell --strict --channel-index 0 --no-barrier --cpu 3 --link-cpu 5 \
+    timeout 300 "$gate/dblv_gate" --mode doorbell --strict --channel-index '"${GATE_CHANNEL:-0}"' --no-barrier --cpu 3 --link-cpu 5 \
         --live 2325 --busy-poll --out "$out/live.csv" > "$out/live-host.log" 2>&1 || true
     grep -E "rounds run|doorbell to encrypted|error" "$out/live-host.log" || tail -3 "$out/live-host.log"
     echo "faults in the kernel log: $(dmesg | grep -i "xid\|fault" | grep -vc defaulting)"' || true
